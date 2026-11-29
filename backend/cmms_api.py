@@ -1,6 +1,6 @@
 """Mock CMMS REST API (FastAPI). SYNTHETIC DATA ONLY.
 
-Run:  uvicorn backend.main:app --port 8100
+Run:  uvicorn backend.cmms_api:app --port 8100
 """
 
 from __future__ import annotations

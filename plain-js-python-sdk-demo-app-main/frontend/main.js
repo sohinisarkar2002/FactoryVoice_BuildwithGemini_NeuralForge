@@ -272,7 +272,7 @@ async function refreshCmms() {
     renderAudit(events);
     renderMetrics(metrics);
   } catch (e) {
-    $("metrics").innerHTML = `<span class="alert bad">Mock CMMS not reachable at ${esc(cmmsUrl)} &mdash; start it with <code>uvicorn backend.main:app --port 8100</code></span>`;
+    $("metrics").innerHTML = `<span class="alert bad">Mock CMMS not reachable at ${esc(cmmsUrl)} &mdash; start it with <code>uvicorn backend.cmms_api:app --port 8100</code></span>`;
   }
 }
 

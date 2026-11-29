@@ -60,7 +60,7 @@ copy .env.example plain-js-python-sdk-demo-app-main\.env   # then edit PROJECT_I
 
 # terminal 1: mock CMMS
 python database/init_db.py --reset
-uvicorn backend.main:app --port 8100
+uvicorn backend.cmms_api:app --port 8100
 
 # terminal 2: voice app + dashboard
 cd plain-js-python-sdk-demo-app-main
@@ -68,6 +68,10 @@ python main.py                                   # http://localhost:8000
 ```
 
 Use Chrome with speakers (not headphones) if you want the built-in "Factory noise" button to reach the mic.
+
+**Entry points.** You run two processes. `plain-js-python-sdk-demo-app-main/main.py` is the application you open in the
+browser (voice app, dashboard, Gemini Live). `backend/cmms_api.py` is the mock CMMS it calls over REST. Start the CMMS
+first.
 
 ## Demo script (about 4 minutes)
 
