@@ -3,7 +3,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-import backend.cmms_api as api
+import backend.main as api
 from backend.cmms_adapter import RestCmmsAdapter
 from backend.cmms_service import MockCmms
 

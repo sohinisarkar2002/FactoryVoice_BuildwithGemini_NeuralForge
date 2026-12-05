@@ -32,7 +32,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Configuration
-PROJECT_ID = os.getenv("PROJECT_ID", "your-gcp-project-id")
+PROJECT_ID = os.getenv("PROJECT_ID", "dark-form-515416-v4")
 LOCATION = os.getenv("LOCATION", "us-central1")
 MODEL = os.getenv("MODEL", "gemini-live-2.5-flash-native-audio")
 CMMS_URL = os.getenv("CMMS_URL", "http://localhost:8100")
@@ -93,7 +93,9 @@ async def websocket_endpoint(websocket: WebSocket):
             latency["last_user_ts"] = None
             latency["tools_ms"] = 0
             workflow.note_model_activity()
-            await websocket.send_json({"type": "latency", "ms": ms, "tools_ms": tools_ms})
+            await websocket.send_json(
+                {"type": "latency", "ms": ms, "tools_ms": tools_ms}
+            )
         await websocket.send_bytes(data)
 
     async def audio_interrupt_callback():
@@ -114,13 +116,26 @@ async def websocket_endpoint(websocket: WebSocket):
         loop = asyncio.get_running_loop()
         if action == "ui_confirm":
             result = await loop.run_in_executor(None, workflow.ui_confirm)
-            note = ("System: the operator pressed the on-screen Confirm button. Backend result: "
-                    + json.dumps(result, default=str) + " Tell the operator the outcome using only this result.")
+            note = (
+                "System: the operator pressed the on-screen Confirm button. Backend result: "
+                + json.dumps(result, default=str)
+                + " Tell the operator the outcome using only this result."
+            )
         else:
             result = await loop.run_in_executor(None, workflow.ui_reject)
-            note = ("System: the operator pressed Reject on screen; the proposal was discarded and nothing was "
-                    "written. Ask what they want to change.")
-        await websocket.send_json({"type": "tool_call", "name": f"[ui] {action}", "args": {}, "result": result, "ms": 0})
+            note = (
+                "System: the operator pressed Reject on screen; the proposal was discarded and nothing was "
+                "written. Ask what they want to change."
+            )
+        await websocket.send_json(
+            {
+                "type": "tool_call",
+                "name": f"[ui] {action}",
+                "args": {},
+                "result": result,
+                "ms": 0,
+            }
+        )
         await send_state()
         await text_input_queue.put(note)
 
