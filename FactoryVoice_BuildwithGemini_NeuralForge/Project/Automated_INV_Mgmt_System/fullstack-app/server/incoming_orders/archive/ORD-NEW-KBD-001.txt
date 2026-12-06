@@ -1,0 +1,7 @@
+ORDERREF: ORD-NEW-KBD-001
+CLIENT: IBM Workspace Solutions
+SKU: DEMO-KBD-001
+NAME: Demo Mechanical Keyboard
+CATEGORY: Electronics
+QTY: 5
+PRIORITY: NORMAL

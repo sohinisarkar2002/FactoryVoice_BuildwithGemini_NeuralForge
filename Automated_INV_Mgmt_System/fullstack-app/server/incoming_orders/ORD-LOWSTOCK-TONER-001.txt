@@ -1,0 +1,7 @@
+ORDERREF: ORD-LOWSTOCK-TONER-001
+CLIENT: Print Services Division
+SKU: DEMO-TONER-001
+NAME: Demo Printer Toner
+CATEGORY: Office Supplies
+QTY: 2
+PRIORITY: HIGH

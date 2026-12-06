@@ -1,0 +1,13 @@
+.git/
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+.env
+.env.*
+**/.env
+**/.env.*
+*.pem
+*.key
+**/*service-account*.json
+**/*credentials*.json

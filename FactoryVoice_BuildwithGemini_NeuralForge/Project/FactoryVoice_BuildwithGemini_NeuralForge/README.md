@@ -1,0 +1,411 @@
+# FactoryVoice
+
+**Voice-first warehouse incident reporting inside AIMS.** An operator reports a MACHINE, SKU, or OTHER issue in English,
+Hindi, or Bengali. Gemini Live checks relevant open incidents, reads a proposed report back, and sends it to the common
+AIMS incident API only after explicit confirmation.
+
+Built for the *Build with Google Gemini* hackathon (team NeuralForge).
+
+> **AIMS integration mode is available.** With `CMMS_MODE=aims`, FactoryVoice uses the signed-in AIMS operator's JWT
+> and reports MACHINE, SKU, and OTHER incidents through AIMS' authenticated incident API, which persists to the
+> shared AIMS PostgreSQL history. `CMMS_MODE=mock` remains available for the standalone synthetic demo. FactoryVoice
+> reports incidents; it is **not a safety system** and never controls machinery.
+
+---
+
+## Contents
+
+1. [The problem](#the-problem)
+2. [What it does](#what-it-does)
+3. [How a report flows](#how-a-report-flows)
+4. [Architecture](#architecture)
+5. [Safety and transaction design](#safety-and-transaction-design)
+6. [Quick start](#quick-start)
+7. [Configuration](#configuration)
+8. [Using the dashboard](#using-the-dashboard)
+9. [Demo scenarios](#demo-scenarios)
+10. [Agent tools](#agent-tools)
+11. [Mock CMMS API](#mock-cmms-api)
+12. [Data model](#data-model)
+13. [Testing](#testing)
+14. [Security and privacy](#security-and-privacy)
+15. [Measuring value](#measuring-value)
+16. [Known limitations](#known-limitations)
+17. [Path to production](#path-to-production)
+18. [Repository layout](#repository-layout)
+19. [Credits](#credits)
+
+---
+
+## The problem
+
+On a shop floor, a machine fault usually starts as a spoken sentence: "M-12 is overheating and making a strange noise."
+Turning that into a maintenance ticket is slow and error-prone:
+
+- The operator has to stop work, find a terminal or a supervisor, and key the report in by hand.
+- Machine IDs get misheard or mistyped, so tickets land on the wrong asset.
+- Several people report the same fault, and planners end up with duplicate tickets.
+- Reports arrive in the operator's own language, mixed with English technical terms, over machine noise.
+- Retries and double submissions create extra tickets, and nobody can tell afterwards who approved what.
+
+FactoryVoice takes the spoken report and carries it through to a committed, auditable work order, with a human involved
+only where judgement or approval is needed.
+
+## What it does
+
+| Capability | How it is delivered |
+|---|---|
+| Real-time voice in and out | Gemini Live API native audio, streamed over a WebSocket |
+| Interruptions and corrections | The operator can barge in or correct themselves. The proposal is rebuilt from the latest version |
+| Bengali, Hindi, English, code-switched speech | Native-audio model plus a prompt tuned for Hinglish and Banglish |
+| Tool and API calling | Declared tools call a CMMS REST API through an adapter |
+| Multi-step orchestration | verify, check duplicates, propose, read back, confirm, create, approve, undo |
+| Exception handling | Unknown ID, unclear audio, duplicate ticket, decommissioned machine, CMMS outage, declined or corrected proposal |
+| Human in the loop | Supervisor approval for URGENT tickets and CRITICAL machines. A handoff tool for everything else. The agent can never approve |
+| Transaction safety | Spoken read-back, signed confirmation token, idempotency key, atomic transaction, undo |
+| Workflow visibility | Dashboard with state stepper, action timeline, per-tool and end-to-end latency, live CMMS view, audit trail |
+| Resume after a pause | Say "Hello" while the microphone and live connection remain active; Gemini continues with the current context and does not send unsolicited reminders |
+| Photo assistance | Operator-attached JPEGs are sent to Gemini for visible-detail analysis only; photos are not saved to AIMS |
+| Incident analytics | Read-only AIMS aggregates for monthly counts, repeated assets, status age, and reported fault categories |
+| Procedure lookup | Gemini Live can search a shared academic playbook and cite sections; the sample is not approved site policy and is not a Gemini Enterprise connection |
+| Noise handling | Browser echo cancellation, noise suppression and auto-gain, a built-in factory-noise generator for testing, repeat-on-doubt behaviour and a text fallback |
+
+In AIMS mode, AIMS's existing incident API and PostgreSQL database are the incident/CMMS system of record. The EDI file drop handles purchase orders, not maintenance work orders. The academic procedure corpus is a local, shared demo resource with no per-user access control; do not add confidential site documents to it.
+
+## How a report flows
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor Op as Operator
+  participant App as Voice app
+  participant G as Gemini Live
+  participant WF as Workflow gateway
+  participant C as Mock CMMS
+  actor Sup as Supervisor
+
+  Op->>G: "M-12 mein overheating ho rahi hai"
+  G->>WF: lookup_machine("M-12")
+  WF->>C: GET /machines/M-12
+  C-->>G: VERIFIED (CNC Lathe 12, Machining Bay 1)
+  G->>WF: check_open_work_orders(M-12, OVERHEATING)
+  WF->>C: POST /work-orders/search
+  C-->>G: NO_MATCH
+  G->>WF: propose_work_order(...)
+  WF->>C: POST /work-orders/prepare
+  C-->>G: PREPARED + read-back text + signed token
+  G-->>Op: spoken read-back, asks yes or no
+  Op->>G: "haan kar do"
+  G->>WF: confirm_and_create_work_order
+  WF->>WF: new operator utterance after read-back? clear yes?
+  WF->>C: POST /work-orders (Idempotency-Key, token)
+  C-->>G: CREATED WO-00043
+  G-->>Op: "Work order WO-00043 is created"
+  Note over C,Sup: URGENT or CRITICAL tickets stop at PENDING_APPROVAL
+  Sup->>C: Approve or Reject in the CMMS panel
+```
+
+## Architecture
+
+```mermaid
+flowchart LR
+  Op[Operator mic or text] -->|WebSocket, PCM audio| App[Voice app<br/>plain-js-python-sdk-demo-app-main/main.py<br/>port 8000]
+  App <-->|Gemini Live, tool calls| G[Gemini Live API<br/>Vertex AI]
+  App --> WF[WorkflowSession<br/>backend/workflow.py]
+  WF --> AD[CmmsAdapter<br/>backend/cmms_adapter.py]
+  AD -->|REST, Idempotency-Key| CM[Mock CMMS API<br/>backend/cmms_api.py<br/>port 8100]
+  CM --> DB[(SQLite<br/>database/factory.db)]
+  Dash[Dashboard] -->|poll, supervisor decisions| CM
+  App -->|state, tool calls, latency| Dash
+```
+
+| Component | Responsibility |
+|---|---|
+| Operator interface | Browser microphone, text fallback, live transcript, workflow state |
+| Gemini Live session | Understands speech, asks clarifying questions, speaks the read-back, requests tools |
+| Workflow gateway (`workflow.py`) | Validates every tool call and enforces ordering and confirmation rules in code |
+| CMMS adapter (`cmms_adapter.py`) | A stable interface: in-process for tests, REST for the running app |
+| Mock CMMS (`cmms_api.py`, `cmms_service.py`) | Machine registry, ticket store, policy rules, idempotent creation |
+| Persistence and audit | SQLite tables for machines, work orders, idempotency keys and audit events |
+| Dashboard | Shows verified facts, the pending proposal, results, supervisor actions and the audit trail |
+
+The voice app never touches the database. It talks to the CMMS only through the adapter, which is what makes the CMMS
+replaceable and testable without Gemini.
+
+## Safety and transaction design
+
+The model is treated as an untrusted caller. These rules are enforced in code, so they hold even if the model
+misbehaves or mishears:
+
+1. **Machine facts come from the backend.** A machine ID can only be used after the CMMS returned `VERIFIED` in the
+   current session. IDs are normalised for case and whitespace only. Prefixes and digits are never guessed.
+2. **Duplicate check before proposal.** The workflow refuses to build a proposal until open tickets for that machine
+   were checked. A similar open ticket blocks creation until the operator says the problem is different. The CMMS
+   repeats the check at create time as a last line of defence.
+3. **Confirmation gate.** The model cannot confirm in the same turn as the read-back. A fresh operator utterance must
+   classify as a clear yes in English, Hindi or Bengali, in native script or Roman script. Silence, noise or "hmm" is
+   not a yes. Any hint of "no" or "wait" wins and fails safe. The on-screen Confirm button is the alternative.
+4. **Signed, exact-payload confirmation.** `prepare` returns an HMAC token bound to the exact payload. Creating a ticket
+   with a changed payload or a missing token is refused.
+5. **Idempotent create.** Each confirmed payload gets a stable idempotency key, backed by unique constraints in the
+   database and an atomic transaction. Retries, double clicks and concurrent submits return the same work order.
+6. **Policy, not the model, sets priority and approval.** Priority, approval requirements and ticket state come from
+   rules in [`backend/policy.py`](backend/policy.py).
+7. **No false success.** The ticket ID the agent speaks comes only from the CMMS response. Any failure becomes an
+   explicit error, with no partial write.
+8. **Undo and audit.** The operator can cancel the ticket created in the session. Every step is written to the audit
+   trail.
+
+## Quick start
+
+### Prerequisites
+
+- Python 3.12
+- A Google Cloud project with the Vertex AI API enabled, and the Google Cloud CLI
+- A browser with microphone access (Chrome recommended)
+
+### Run FactoryVoice in AIMS mode
+
+```powershell
+pip install -r gemini-api\requirements.txt
+gcloud auth application-default login
+
+# Copy gemini-api\.env.example to gemini-api\.env and configure AIMS/Vertex AI values first.
+cd gemini-api
+python main.py
+```
+
+Start the AIMS API and Vite client as well, and set `VITE_FACTORYVOICE_URL` in the AIMS client environment. Open the
+Incident Reports tab in the signed-in AIMS Viewer and launch FactoryVoice there; direct standalone access has no AIMS
+JWT and cannot create incidents.
+
+## Configuration
+
+The AIMS-connected browser app is `gemini-api`. Copy [`gemini-api/.env.example`](gemini-api/.env.example) to
+`gemini-api/.env` and set its AIMS and Gemini values. The standalone mock demo has separate settings.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `CMMS_MODE` | `aims` | `aims` uses the AIMS API; `mock` runs the synthetic demo |
+| `AIMS_BASE_URL` | none, required in AIMS mode | Base URL of the AIMS API |
+| `AIMS_PARENT_ORIGIN` | `http://localhost:5173` | Exact origin of the AIMS Viewer app; used for the authenticated iframe handoff |
+| `FACTORYVOICE_ORIGIN` | `http://localhost:8000` | Exact origin serving the FactoryVoice page and WebSocket |
+| `FACTORYVOICE_CONFIRMATION_SECRET` | none, required in AIMS mode | Private signing secret for proposals; do not commit it |
+| `PROJECT_ID` | none, required | Google Cloud project ID for Vertex AI |
+| `LOCATION` | `us-central1` | Vertex AI region. Keep it aligned with the model's supported region |
+| `MODEL` | `gemini-live-2.5-flash-native-audio` | Gemini Live model. Change it only after testing |
+| `PORT` | `8000` | Voice app port |
+
+## AIMS integration
+
+1. Apply the AIMS server migration with `npm run migration:run` from
+   `Automated_INV_Mgmt_System/fullstack-app/server` after setting its `DATABASE_URL`.
+2. Set `VITE_FACTORYVOICE_URL=http://localhost:8000` in the AIMS client environment and configure
+   `gemini-api/.env` with `CMMS_MODE=aims`, the AIMS API URL, the exact AIMS and FactoryVoice origins, a private
+   confirmation secret, and the required Vertex AI credentials.
+3. Start the AIMS API, AIMS client, and FactoryVoice app. Open FactoryVoice from the Viewer Dashboard's Incident
+   Reports tab; its JWT is sent to the embedded page via origin-checked `postMessage` and held in memory only.
+4. Choose English, Hindi, or Bengali. FactoryVoice searches relevant open AIMS incidents, prepares a read-back, and
+   sends a create request only after a fresh explicit voice confirmation or the on-screen Confirm action.
+
+Manual reports and confirmed voice reports use `/api/orders/incidents`; duplicate checks use the authenticated open
+incident endpoint and include incidents from other reporters. AIMS remains the only incident database.
+
+## Using the dashboard
+
+- **Voice panel.** Start Mic, a live input meter, and **Factory noise**. The noise button plays synthetic machine-shop
+  noise through the speakers so you can test with it. Use speakers, not headphones.
+- **Conversation.** A live transcript and a text input, used when speech is not practical.
+- **Workflow state.** A five-step stepper (Report, Machine verified, Duplicate check, Read-back and confirm, Work
+  order) and a banner that says whether anything has been written.
+- **Verified facts and proposal.** What the CMMS confirmed, any duplicate warning, the pending ticket with **Confirm**
+  and **Reject** buttons, the committed ticket ID, and any human handoff.
+- **Agent actions.** A timeline of every tool call with status and duration, interruptions, human-involved steps, and
+  the end-to-end latency of each reply. Expand "raw" on a row to see the exact arguments and result.
+- **Mock CMMS live view.** Counters, work orders with supervisor **Approve** and **Reject**, the audit trail, and
+  **Reset demo data**.
+
+## Demo scenarios
+
+| # | Say (or type) | Expected result |
+|---|---|---|
+| 1 | "M-12 mein overheating ho rahi hai aur awaaz bhi ajeeb hai" then "haan kar do" | M-12 verified, no duplicate, read-back, `WO-00043` created with priority HIGH |
+| 2 | During the read-back: "nahi nahi, machine band hai" | The interruption is logged, the proposal is rebuilt as STOPPED, nothing was written early |
+| 3 | "M-99 par problem hai" | NOT_FOUND. The agent asks you to repeat the ID and does not guess |
+| 4 | "M-101 e noise hochhe" (Bengali) | The existing `WO-00042` is surfaced and no duplicate is created |
+| 5 | "M-105 mein dhuan nikal raha hai" | Safety escalation. Any ticket goes to `PENDING_APPROVAL` until a supervisor approves it |
+| 6 | Turn on Factory noise and repeat scenario 1 | The agent asks for repetition rather than guessing |
+| 7 | "Undo, galti ho gayi" | The ticket becomes `CANCELLED` |
+| 8 | Press Confirm instead of speaking | Same result as a spoken yes |
+
+Seed data: machines M-12, M-101 to M-105 (M-105 is CRITICAL) and M-106 (decommissioned), plus three existing tickets,
+`WO-00040` to `WO-00042`. The next new ticket is `WO-00043`. **Reset demo data** restores this state.
+
+## Agent tools
+
+Gemini can act only through these tools, declared in [`backend/workflow.py`](backend/workflow.py).
+
+| Tool | Purpose | Enforced precondition |
+|---|---|---|
+| `lookup_machine` | Verify an ID against the registry | None |
+| `check_open_work_orders` | Find open tickets that may duplicate the fault | Machine verified |
+| `propose_work_order` | Build the ticket and the read-back text. Writes nothing | Machine verified, duplicate check done, no unresolved duplicate |
+| `confirm_and_create_work_order` | Create the ticket the operator confirmed | A new operator utterance after the read-back that is a clear yes, or the on-screen button |
+| `undo_last_work_order` | Cancel the ticket created in this session | A ticket exists and is still OPEN or PENDING_APPROVAL |
+| `get_work_order_status` | Read a ticket's current state | None |
+| `request_human_handoff` | Escalate to a supervisor or planner | None |
+
+## Mock CMMS API
+
+Served by [`backend/cmms_api.py`](backend/cmms_api.py). Interactive docs at `/docs`.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /health` | Liveness, with a flag that it is a mock on synthetic data |
+| `GET /machines`, `GET /machines/{id}` | Registry listing and verification. 404 if not found |
+| `POST /work-orders/search` | Open tickets on a machine that look like a given fault |
+| `POST /work-orders/prepare` | Validate and normalise a ticket without writing it. Returns priority, approval need and a signed token |
+| `POST /work-orders` | Create. Requires the `Idempotency-Key` header and the confirmation token |
+| `GET /work-orders`, `GET /work-orders/{ref}` | List and read tickets |
+| `POST /work-orders/{ref}/decision` | Supervisor approve or reject |
+| `POST /work-orders/{ref}/cancel` | Cancel an OPEN or PENDING_APPROVAL ticket |
+| `GET /audit-events`, `POST /audit-events` | Read and append audit events |
+| `GET /metrics` | Counters used by the dashboard |
+| `POST /admin/reset` | Re-seed the synthetic data (demo only) |
+
+Domain outcomes use HTTP codes: `201` created, `200` replay of an earlier create, `403` invalid confirmation, `404`
+not found, `409` duplicate or idempotency conflict, `422` validation error.
+
+## Data model
+
+SQLite, created by [`database/init_db.py`](database/init_db.py).
+
+```mermaid
+erDiagram
+  machines ||--o{ work_orders : has
+  work_orders ||--o| idempotency_keys : "created by"
+  work_orders ||--o{ work_order_notes : has
+  work_orders ||--o{ audit_events : "logged in (by id)"
+```
+
+| Table | Purpose |
+|---|---|
+| `machines` | Asset registry: ID, name, department, location, status, criticality |
+| `work_orders` | Tickets: description, categories, state, priority, approval fields, language, source request ID |
+| `idempotency_keys` | Maps a confirmed create request to the one ticket it produced, with a payload hash |
+| `audit_events` | Trace of lookups, checks, confirmations, creations, approvals and handoffs |
+| `work_order_notes` | Reserved for future use. Nothing writes to it yet |
+
+Key guards: `source_request_id` is unique, the idempotency key is a primary key, and `state`, `priority`, machine
+`status` and `criticality` are check-constrained. `audit_events` deliberately has no foreign keys, so it can record
+lookups of IDs that do not exist.
+
+## Testing
+
+```powershell
+python -m pytest -q
+```
+
+63 automated tests, with no network or Gemini credentials needed.
+
+| Area | What is verified |
+|---|---|
+| Machine ID verification | Case and whitespace, unknown ID, wrong prefix, missing digits, never guessed |
+| Duplicate detection | Open, closed, and similar-but-different tickets |
+| Confirmation gate | Same-turn confirm blocked, noise is not a yes, declines and corrections never create, English, Hindi and Bengali replies |
+| Idempotency | Replay, key reused with a different payload, 8 concurrent submits create one ticket, retry after a lost response |
+| Payload integrity | Missing, invalid or mismatched confirmation token refused |
+| Human steps | Approval flow, no double decision, undo rules, handoff logging |
+| Failure handling | Injected database failure gives no partial write and no false success. CMMS down never reports success |
+| REST layer | Status codes, header requirements, adapter behaviour including an unreachable server |
+
+The automated tests do not cover live speech. That is verified manually with the [demo scenarios](#demo-scenarios).
+
+## Security and privacy
+
+What exists today:
+
+- Secrets stay out of the repo: `.env` and credential files are git-ignored, and `.env.example` holds placeholders only.
+- Confirmation tokens are HMAC-signed over the exact payload.
+- Audio is streamed to Gemini and not stored. Full transcripts live in memory for the session only. Audit rows keep
+  short snippets, up to 200 characters, of what the operator said when confirming or declining.
+- All data is synthetic and flagged as such in the UI.
+
+What a real deployment would need that is **not** in this prototype:
+
+- Authentication and role-based access for operators and supervisors. The prototype has none, and the supervisor
+  Approve and Reject buttons are open to anyone who can open the dashboard.
+- Authenticated, access-controlled CMMS APIs. Today CORS allows any origin and `/admin/reset` is open.
+- A data-retention and consent policy for voice data, and a review of whether audit snippets are acceptable.
+- Rate limiting, TLS, and secret management for the signing key and Google Cloud credentials.
+
+## Measuring value
+
+No business-impact figures are claimed yet, because none have been measured. The prototype produces the evidence
+needed to measure them:
+
+| Metric | Source |
+|---|---|
+| Reports completed end to end | Audit events `WORK_ORDER_CREATED` over sessions started |
+| Automation rate | Share of reports completed without a human handoff |
+| Duplicates blocked, unknown IDs refused | `/metrics` counters |
+| Time per report, voice versus manual | Time 10 or more real reports each way |
+| Response latency | Dashboard badge and median, a server-side estimate of speech end to first audio |
+| Cost per transaction | Vertex AI audio and token cost per session from billing, divided by tickets created |
+| Language and noise robustness | Scripted Bengali, Hindi, English and mixed runs, clean versus noisy, scoring ID capture and wrong guesses |
+
+When reporting ROI, show the assumptions and the baseline measurement next to every number.
+
+## Known limitations
+
+- Mock mode uses synthetic SQLite data. AIMS mode uses the authenticated AIMS API and does not write mock incidents; production Cloud SQL behavior still requires environment-specific verification.
+- Live voice behaviour (tool order, language handling, interruption handling) depends on the model and has not been
+  benchmarked. Noise reduction is partial, so the agent asks for repetition and offers a text fallback.
+- Confirmation by voice relies on the speech transcript. A garbled "yes" returns "unclear" and the agent asks again,
+  which is safe but can be slower.
+- Duplicate detection is rule-based (shared fault category or text overlap), not semantic search. It can miss or
+  over-match unusual descriptions, and surfaces candidates rather than merging tickets.
+- Latency shown is approximate, measured on the server, and not an end-to-end network measurement.
+- Session state is held in memory, so a dropped voice connection loses the pending proposal. Committed tickets and the
+  audit trail survive.
+- AIMS mode requires an authenticated Viewer JWT. Mock mode is a local demonstration and does not provide production identity or access controls.
+
+## Path to production
+
+1. Implement a real connector (SAP PM, IBM Maximo or similar) behind `CmmsAdapter`, using each system's own
+   idempotency and duplicate mechanisms.
+2. Add authentication, roles and per-site access control, plus a proper supervisor approval interface.
+3. Move to managed storage and persist workflow sessions so a dropped call can resume.
+4. Replace rule-based duplicate matching with semantic matching, keeping the confirm-before-merge policy.
+5. Test on real shop-floor audio across languages and devices, and add noise-robust capture such as a headset
+   microphone or a push-to-talk kiosk.
+6. Add observability (structured logs, tracing, latency histograms) and an evaluation set that runs on every change.
+7. Complete a security, privacy and safety review with the operations team.
+
+## Repository layout
+
+```
+backend/
+  cmms_api.py        Mock CMMS REST API (FastAPI, port 8100)
+  cmms_service.py    Ticket logic: prepare, idempotent create, approve, cancel, metrics
+  cmms_adapter.py    CmmsAdapter interface with in-process and REST implementations
+  workflow.py        Per-session gateway: tool declarations, gates, confirmation, undo, handoff
+  policy.py          Priority, approval and duplicate rules
+  idempotency.py     Payload hashing, signed confirmation tokens
+  audit.py           Audit trail
+  prompt.py          System instruction for the Gemini agent
+  schemas.py         Request models
+database/
+  init_db.py         Schema, synthetic seed data, reset
+tests/               63 pytest tests
+plain-js-python-sdk-demo-app-main/
+  main.py            Application entry point: voice app and dashboard (port 8000)
+  gemini_live.py     Gemini Live session handler
+  frontend/          Dashboard (HTML, JS, CSS) and audio handling
+```
+
+## Credits
+
+The voice transport (`gemini_live.py`, the WebSocket server skeleton and the audio frontend) is adapted from Google's
+Gemini Live API plain-JS Python SDK demo app. FactoryVoice adds the workflow gateway, mock CMMS, policy and safety
+layer, dashboard and tests. Built with the Gemini Live API on Vertex AI, FastAPI and SQLite.

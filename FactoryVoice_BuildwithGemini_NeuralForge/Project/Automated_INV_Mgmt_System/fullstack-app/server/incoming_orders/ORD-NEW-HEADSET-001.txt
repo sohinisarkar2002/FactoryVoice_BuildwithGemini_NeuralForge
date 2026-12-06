@@ -1,0 +1,7 @@
+ORDERREF: ORD-NEW-HEADSET-001
+CLIENT: Meridian Finance Group
+SKU: PHANTOM-HEADSET-X9
+NAME: Phantom Pro Headset X9
+CATEGORY: Electronics
+QTY: 2
+PRIORITY: HIGH

@@ -1,0 +1,6 @@
+CLIENT: Ghost Shipper Co
+SKU: DEMO-MONITOR-001
+NAME: Demo 4K Monitor
+CATEGORY: Electronics
+QTY: 1
+PRIORITY: NORMAL
