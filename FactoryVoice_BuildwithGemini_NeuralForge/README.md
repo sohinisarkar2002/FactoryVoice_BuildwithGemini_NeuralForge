@@ -66,11 +66,33 @@ only where judgement or approval is needed.
 | Workflow visibility | Dashboard with state stepper, action timeline, per-tool and end-to-end latency, live CMMS view, audit trail |
 | Resume after a pause | Say "Hello" while the microphone and live connection remain active; Gemini continues with the current context and does not send unsolicited reminders |
 | Photo assistance | Operator-attached JPEGs are sent to Gemini for visible-detail analysis only; photos are not saved to AIMS |
-| Incident analytics | Read-only AIMS aggregates for monthly counts, repeated assets, status age, and reported fault categories |
+| Incident classification and summary | The dashboard shows pending and submitted incident fields plus the deterministic `aiSummary` preview sent to AIMS |
+| Incident analytics | An AIMS incident dashboard panel displays read-only monthly counts, repeated assets, status age, reported fault categories, and operator-selected language |
 | Procedure lookup | Gemini Live can search a shared academic playbook and cite sections; the sample is not approved site policy and is not a Gemini Enterprise connection |
 | Noise handling | Browser echo cancellation, noise suppression and auto-gain, a built-in factory-noise generator for testing, repeat-on-doubt behaviour and a text fallback |
 
 In AIMS mode, AIMS's existing incident and return APIs and PostgreSQL database are the system of record. Warehouse location incidents use a free-text aisle/rack/bin target, including locations not registered in AIMS. The EDI file drop handles purchase orders, not maintenance work orders. The academic procedure corpus is a local, shared demo resource with no per-user access control; do not add confidential site documents to it.
+
+## Alignment with the problem statement and challenge
+
+| Challenge capability | Current implementation and validation |
+|---|---|
+| Native, natural voice interaction | Gemini Live streams audio over a WebSocket; the team reports completing manual live voice tests. The UI shows approximate per-turn latency, rolling p50/p95, and the share of the last 30 replies under one second; it does not guarantee sub-second response. |
+| Indic languages and code-switching | English, Hindi, Bengali, Hinglish and Banglish are supported. AIMS analytics can aggregate incidents by operator-selected language. Manual testing has been completed by the team; per-language accuracy scores are not yet recorded here. |
+| Tool calling and multi-step actions | The agent verifies a target, checks for duplicates, prepares and reads back a proposal, then creates it through the mock CMMS or authenticated AIMS adapter after confirmation. |
+| Exceptions and human judgment | Unknown targets, duplicates, unclear input, backend failures, urgent work and approval/handoff paths are handled without the model approving its own actions. |
+| Transaction safety and correction | Explicit confirmation, exact-payload signing, idempotency, rejection/correction and undo are implemented and covered by automated workflow tests. |
+| Workflow visibility | The dashboard exposes workflow steps, action history, returned status/IDs, incident classification, the AIMS summary preview, aggregate history analytics and approximate latency. |
+| Acoustic resilience | Browser audio processing, a synthetic noise control, repeat-on-doubt behavior and text input are available. Team voice testing is complete, but repeatable noise/accuracy benchmarks are not published. |
+| Commercial viability | The project identifies automation, time, error, latency and cost-per-transaction measures. Baselines, measured ROI and unit economics remain to be collected. |
+
+### Readiness snapshot
+
+- **Core prototype:** The voice-to-confirmed-action workflow, mock CMMS, authenticated AIMS adapter, exception paths, and human approval/handoff flows are implemented.
+- **Automated validation:** The latest full suite completed with 105 passing tests. This validates workflow and adapter behavior, not live model accuracy.
+- **Manual voice validation:** The team reports testing multilingual/code-switched input, unclear/noisy input, and spoken corrections or interruptions. A repeatable test log and quantitative results are not included in this repository.
+- **AIMS dashboard:** Proposal classification/summary and read-only incident-history analytics are visible in the signed-in AIMS incident workflow. A live AIMS browser session was not validated as part of this test run.
+- **Business case and production readiness:** ROI/unit economics, objective acoustic/latency benchmarks, production deployment, and environment-specific Cloud SQL behavior remain to be evidenced or verified.
 
 ## How a report flows
 
@@ -221,9 +243,14 @@ SKU, reads back quantity and reason, and uses an idempotency key. AIMS remains t
 - **Workflow state.** A five-step stepper (Report, Machine verified, Duplicate check, Read-back and confirm, Work
   order) and a banner that says whether anything has been written.
 - **Verified facts and proposal.** What the CMMS confirmed, any duplicate warning, the pending ticket with **Confirm**
-  and **Reject** buttons, the committed ticket ID, and any human handoff.
+  and **Reject** buttons, the incident classification and exact summary preview sent to AIMS, the committed ticket ID,
+  and any human handoff.
+- **AIMS incident history summary.** In incident mode, **Refresh summary** loads read-only aggregate counts by
+  selected operator language, incident type and status, as well as fault categories, recurring assets, open age and
+  recent monthly counts. It does not display reporter names or incident descriptions.
 - **Agent actions.** A timeline of every tool call with status and duration, interruptions, human-involved steps, and
-  the end-to-end latency of each reply. Expand "raw" on a row to see the exact arguments and result.
+  approximate end-to-end reply latency. The latency badge summarizes rolling p50/p95 and the share of the last 30
+  replies under one second. Expand "raw" on a row to see the exact arguments and result.
 - **Mock CMMS live view.** Counters, work orders with supervisor **Approve** and **Reject**, the audit trail, and
   **Reset demo data**.
 
@@ -308,7 +335,7 @@ lookups of IDs that do not exist.
 python -m pytest -q
 ```
 
-63 automated tests, with no network or Gemini credentials needed.
+105 automated tests, with no network or Gemini credentials needed. Latest verified run: **105 passed**.
 
 | Area | What is verified |
 |---|---|
@@ -320,8 +347,12 @@ python -m pytest -q
 | Human steps | Approval flow, no double decision, undo rules, handoff logging |
 | Failure handling | Injected database failure gives no partial write and no false success. CMMS down never reports success |
 | REST layer | Status codes, header requirements, adapter behaviour including an unreachable server |
+| AIMS and extensions | Authenticated adapter behavior, location incidents, return requests, analytics, image input and procedure search |
 
-The automated tests do not cover live speech. That is verified manually with the [demo scenarios](#demo-scenarios).
+Automated tests do not exercise Gemini Live audio. The project team reports completing manual live voice tests,
+including multilingual/code-switched input, unclear/noisy input, and spoken corrections or interruptions. This
+manual testing has not yet been published as a repeatable benchmark with run counts, latency percentiles, or
+per-language accuracy scores.
 
 ## Security and privacy
 
@@ -329,9 +360,9 @@ What exists today:
 
 - Secrets stay out of the repo: `.env` and credential files are git-ignored, and `.env.example` holds placeholders only.
 - Confirmation tokens are HMAC-signed over the exact payload.
-- Audio is streamed to Gemini and not stored. Full transcripts live in memory for the session only. Audit rows keep
+- Audio is streamed to Gemini and not stored by FactoryVoice. Full transcripts live in memory for the session only. Audit rows keep
   short snippets, up to 200 characters, of what the operator said when confirming or declining.
-- All data is synthetic and flagged as such in the UI.
+- Mock-mode seed data is synthetic and flagged as such in the UI. AIMS mode reads and writes authenticated AIMS records.
 
 What a real deployment would need that is **not** in this prototype:
 
@@ -352,7 +383,7 @@ needed to measure them:
 | Automation rate | Share of reports completed without a human handoff |
 | Duplicates blocked, unknown IDs refused | `/metrics` counters |
 | Time per report, voice versus manual | Time 10 or more real reports each way |
-| Response latency | Dashboard badge and median, a server-side estimate of speech end to first audio |
+| Response latency | Dashboard badge: approximate input-transcription-event-to-first-audio latency, with rolling p50/p95 and under-one-second share for the last 30 replies |
 | Cost per transaction | Vertex AI audio and token cost per session from billing, divided by tickets created |
 | Language and noise robustness | Scripted Bengali, Hindi, English and mixed runs, clean versus noisy, scoring ID capture and wrong guesses |
 
@@ -361,13 +392,14 @@ When reporting ROI, show the assumptions and the baseline measurement next to ev
 ## Known limitations
 
 - Mock mode uses synthetic SQLite data. AIMS mode uses the authenticated AIMS API and does not write mock incidents; production Cloud SQL behavior still requires environment-specific verification.
-- Live voice behaviour (tool order, language handling, interruption handling) depends on the model and has not been
-  benchmarked. Noise reduction is partial, so the agent asks for repetition and offers a text fallback.
+- Live voice behavior depends on the model. The project team has manually tested live voice flows, but does not yet
+  publish a repeatable benchmark for language accuracy, interruption handling, field noise, or end-to-end latency.
+  Noise reduction is partial, so the agent asks for repetition and offers a text fallback.
 - Confirmation by voice relies on the speech transcript. A garbled "yes" returns "unclear" and the agent asks again,
   which is safe but can be slower.
 - Duplicate detection is rule-based (shared fault category or text overlap), not semantic search. It can miss or
   over-match unusual descriptions, and surfaces candidates rather than merging tickets.
-- Latency shown is approximate, measured on the server, and not an end-to-end network measurement.
+- Latency shown is approximate, measured from the server's input-transcription event to the first model-audio byte; it is not end-to-end network latency or a sub-second guarantee. The dashboard's distribution covers only the latest 30 replies in the current session.
 - Session state is held in memory, so a dropped voice connection loses the pending proposal. Committed tickets and the
   audit trail survive.
 - AIMS mode requires an authenticated Viewer JWT. Mock mode is a local demonstration and does not provide production identity or access controls.
@@ -379,8 +411,8 @@ When reporting ROI, show the assumptions and the baseline measurement next to ev
 2. Add authentication, roles and per-site access control, plus a proper supervisor approval interface.
 3. Move to managed storage and persist workflow sessions so a dropped call can resume.
 4. Replace rule-based duplicate matching with semantic matching, keeping the confirm-before-merge policy.
-5. Test on real shop-floor audio across languages and devices, and add noise-robust capture such as a headset
-   microphone or a push-to-talk kiosk.
+5. Turn the completed manual voice tests into a repeatable evaluation on real shop-floor audio across languages and
+   devices; report accuracy, clarification outcomes and end-to-end latency, and assess headset or push-to-talk capture.
 6. Add observability (structured logs, tracing, latency histograms) and an evaluation set that runs on every change.
 7. Complete a security, privacy and safety review with the operations team.
 
@@ -399,7 +431,7 @@ backend/
   schemas.py         Request models
 database/
   init_db.py         Schema, synthetic seed data, reset
-tests/               63 pytest tests
+tests/               105 pytest tests
 gemini-api/
   main.py            FastAPI entry point, AIMS auth handoff and Gemini Live WebSocket
   gemini_live.py     Gemini Live session handler

@@ -181,6 +181,7 @@ def test_history_analytics_returns_aggregates_without_reporter_or_description_da
         {
             "incidentType": "MACHINE",
             "status": "IN_PROGRESS",
+            "operatorLanguage": "Hindi",
             "machine": {"machineCode": "M-102"},
             "createdAt": now.isoformat(),
             "aiSummary": "Categories: OVERHEATING. Operating state reported: STOPPED.",
@@ -199,6 +200,7 @@ def test_history_analytics_returns_aggregates_without_reporter_or_description_da
         {
             "incidentType": "SKU",
             "status": "RESOLVED",
+            "operatorLanguage": "Bengali",
             "item": {"sku": "SKU-22"},
             "createdAt": (now - timedelta(days=35)).isoformat(),
             "message": "Description: damaged package\nFault categories: LEAK",
@@ -229,6 +231,11 @@ def test_history_analytics_returns_aggregates_without_reporter_or_description_da
     assert result["status"] == "OK"
     assert result["total_incidents"] == 3
     assert result["by_type"] == {"MACHINE": 2, "SKU": 1}
+    assert result["by_operator_language"] == {
+        "Bengali": 1,
+        "Hindi": 1,
+        "UNKNOWN": 1,
+    }
     assert result["repeated_machines"] == [{"identifier": "M-102", "count": 2}]
     assert result["fault_categories"][0] == {"name": "OVERHEATING", "count": 2}
     assert result["open_age_days"]["1_to_7_days"] == 1
@@ -260,6 +267,9 @@ def test_factoryvoice_creates_each_incident_category_only_through_aims(
         "categories": ["OTHER"],
     })
     assert proposal["status"] == "PREPARED"
+    assert proposal["proposal"]["incident_summary"] == (
+        "Categories: OTHER. Operating state reported: UNKNOWN. Safety concern reported: No."
+    )
     assert adapter.create_work_order(
         proposal["proposal"],
         "session-request-123",
@@ -274,6 +284,7 @@ def test_factoryvoice_creates_each_incident_category_only_through_aims(
     assert body["incidentType"] == incident_type
     assert body["source"] == "FACTORYVOICE"
     assert body["operatorLanguage"] == "Bengali"
+    assert body["aiSummary"] == proposal["proposal"]["incident_summary"]
     assert body["sourceRequestId"] == "session-request-123"
     if incident_type in ("MACHINE", "SKU"):
         assert body[expected_target_field] in ("machine-id", "item-id")

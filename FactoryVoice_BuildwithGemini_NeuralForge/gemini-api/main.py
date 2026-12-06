@@ -248,6 +248,31 @@ async def websocket_endpoint(websocket: WebSocket):
 
     async def handle_ui_action(action: str):
         loop = asyncio.get_running_loop()
+        if action == "ui_summarize_incident_history":
+            if CMMS_MODE != "aims" or workflow_mode != "incident":
+                result = {
+                    "status": "ERROR",
+                    "message": "AIMS incident history is available only in the incident dashboard.",
+                }
+                elapsed_ms = 0
+            else:
+                started = time.perf_counter()
+                result = await loop.run_in_executor(
+                    None,
+                    workflow.summarize_incident_history,
+                )
+                elapsed_ms = round((time.perf_counter() - started) * 1000)
+            await websocket.send_json(
+                {
+                    "type": "tool_call",
+                    "name": "summarize_incident_history",
+                    "args": {},
+                    "result": result,
+                    "ms": elapsed_ms,
+                }
+            )
+            return
+
         if action == "ui_confirm":
             result = await loop.run_in_executor(None, workflow.ui_confirm)
             note = (
@@ -312,7 +337,11 @@ async def websocket_endpoint(websocket: WebSocket):
                                 "based only on the image."
                             )
                             continue
-                        if kind in ("ui_confirm", "ui_reject"):
+                        if kind in (
+                            "ui_confirm",
+                            "ui_reject",
+                            "ui_summarize_incident_history",
+                        ):
                             asyncio.create_task(handle_ui_action(kind))
                             continue
                         if "text" in payload:

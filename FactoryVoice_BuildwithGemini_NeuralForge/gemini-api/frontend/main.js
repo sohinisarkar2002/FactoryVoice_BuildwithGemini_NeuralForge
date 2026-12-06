@@ -21,6 +21,7 @@ const micStatus = $("micStatus");
 const connectionMessage = $("connectionMessage");
 const cmmsBadge = $("cmmsBadge");
 const mockCmmsSection = $("mockCmmsSection");
+const incidentAnalyticsCard = $("incidentAnalyticsCard");
 const attachPhotoBtn = $("attachPhotoBtn");
 const photoInput = $("photoInput");
 const photoStatus = $("photoStatus");
@@ -166,6 +167,9 @@ async function loadAppConfig() {
       ? "Confirmed defective-item return requests are saved to AIMS for manager inspection"
       : "Confirmed incidents are saved to the shared AIMS incident history";
     mockCmmsSection.classList.add("hidden");
+    if (workflowFlow === "incident") {
+      incidentAnalyticsCard.classList.remove("hidden");
+    }
     if (workflowFlow === "return") {
       document.title = "FactoryVoice - AIMS return assistant";
       document.querySelector(".description-box h3").textContent = "Request a defective-item return with FactoryVoice";
@@ -327,11 +331,19 @@ function recordLatency({ ms, tools_ms }) {
   latencies.push(ms);
   if (latencies.length > 30) latencies.shift();
   const sorted = [...latencies].sort((a, b) => a - b);
-  const median = sorted[Math.floor(sorted.length / 2)];
+  const middle = Math.floor(sorted.length / 2);
+  const median = sorted.length % 2
+    ? sorted[middle]
+    : (sorted[middle - 1] + sorted[middle]) / 2;
+  const p95 = sorted[Math.ceil(sorted.length * 0.95) - 1];
+  const underOneSecond = Math.round(
+    (latencies.filter((sample) => sample < 1000).length / latencies.length) * 100,
+  );
   const cls = ms < 1000 ? "good" : ms < 2500 ? "warn" : "bad";
   latencyBadge.className = `badge ${cls}`;
   latencyBadge.innerHTML =
-    `latency: ${ms} ms` + (tools_ms ? ` <small>(tools ${tools_ms} ms)</small>` : "") + ` <small>median ${median} ms, n=${latencies.length}</small>`;
+    `latency: ${ms} ms` + (tools_ms ? ` <small>(tools ${tools_ms} ms)</small>` : "") +
+    ` <small>p50 ${median} ms, p95 ${p95} ms, &lt;1s ${underOneSecond}%, n=${latencies.length} (last 30 replies)</small>`;
   addTimeline("latency", `Response latency ${ms} ms${tools_ms ? ` (of which backend tools ${tools_ms} ms)` : ""}`);
 }
 
@@ -356,6 +368,10 @@ const TOOL_LABELS = {
 
 function addToolCall(msg) {
   const r = msg.result || {};
+  if (msg.name === "summarize_incident_history") {
+    renderIncidentAnalytics(r);
+    $("refreshIncidentAnalytics").disabled = false;
+  }
   const status = r.status || "";
   const bad = ["NOT_FOUND", "BLOCKED", "ERROR", "DUPLICATE_FOUND", "NOT_CONFIRMED", "NEEDS_CLEAR_CONFIRMATION", "VALIDATION_ERROR", "CONFIRMATION_INVALID"].includes(status);
   const human = ["HANDOFF_REQUESTED", "PENDING_APPROVAL"].includes(status) || (r.work_order && r.work_order.state === "PENDING_APPROVAL");
@@ -435,6 +451,28 @@ function renderState(s) {
     : "";
 
   const p = s.proposal;
+  const fields = p && p.fields;
+  const showIncidentSummary = appConfig?.cmms_mode === "aims"
+    && workflowFlow === "incident"
+    && fields
+    && (!p.confirmed || ["CREATED", "PENDING_APPROVAL", "CANCELLED"].includes(s.state));
+  $("incidentSummaryBox").innerHTML = showIncidentSummary
+    ? `<div class="incident-summary">
+        <div class="incident-summary-heading">Classification &amp; AIMS summary
+          <span class="tag ${p.confirmed ? "good" : "warn"}">${p.confirmed ? "SUBMITTED" : "PREVIEW"}</span>
+        </div>
+        <dl>
+          <dt>Incident type</dt><dd>${esc(fields.incident_type || "OTHER")}</dd>
+          <dt>Target</dt><dd>${esc(fields.machine_id || fields.sku || fields.warehouse_location || "General warehouse issue")}</dd>
+          <dt>Fault categories</dt><dd>${esc(Array.isArray(fields.categories) ? fields.categories.join(", ") : "OTHER")}</dd>
+          <dt>Operating state</dt><dd>${esc(fields.reported_operating_state || "UNKNOWN")}</dd>
+          <dt>Safety concern</dt><dd>${fields.safety_concern ? "Reported" : "Not reported"}</dd>
+          <dt>Priority</dt><dd>${esc(p.priority || "NORMAL")}</dd>
+        </dl>
+        <p><b>${p.confirmed ? "Summary sent to AIMS" : "Summary preview"}</b><br>${esc(fields.incident_summary || "")}</p>
+      </div>`
+    : "";
+
   if (p && !p.confirmed) {
     const readbackComplete = appConfig.cmms_mode !== "aims" || p.readback_delivered;
     $("proposalBox").innerHTML = `
@@ -466,6 +504,42 @@ function renderState(s) {
   $("handoffBox").innerHTML = (s.handoffs || [])
     .map((h) => `<div class="alert human"><b>Human handoff${h.urgency === "URGENT" ? " (URGENT)" : ""}:</b> ${esc(h.reason)}</div>`)
     .join("");
+}
+
+function renderIncidentAnalytics(result) {
+  const panel = $("incidentAnalytics");
+  if (!result || result.status !== "OK") {
+    panel.innerHTML = `<div class="alert bad">${esc(result?.message || "Could not load AIMS incident analytics.")}</div>`;
+    return;
+  }
+
+  const renderCounts = (counts) => {
+    const entries = Object.entries(counts || {});
+    return entries.length
+      ? `<ul>${entries.map(([label, count]) => `<li><span>${esc(label)}</span><b>${esc(count)}</b></li>`).join("")}</ul>`
+      : `<p class="note">No data available.</p>`;
+  };
+  const renderNamedCounts = (counts) => counts && counts.length
+    ? `<ul>${counts.map((item) => `<li><span>${esc(item.name || item.identifier)}</span><b>${esc(item.count)}</b></li>`).join("")}</ul>`
+    : `<p class="note">No data available.</p>`;
+  const coverage = result.coverage && result.coverage.from
+    ? `${esc(result.coverage.from)} to ${esc(result.coverage.through)}`
+    : "No dated incidents";
+  const monthly = Array.isArray(result.monthly_counts)
+    ? result.monthly_counts.slice(-6).map((item) => `<li><span>${esc(item.month)}</span><b>${esc(item.count)}</b></li>`).join("")
+    : "";
+
+  panel.innerHTML = `
+    <div class="analytics-total"><b>${esc(result.total_incidents)}</b><span>Total incidents</span><small>${coverage}</small></div>
+    <div class="analytics-grid">
+      <section><h4>By operator language</h4>${renderCounts(result.by_operator_language)}</section>
+      <section><h4>Incident types</h4>${renderCounts(result.by_type)}</section>
+      <section><h4>Status</h4>${renderCounts(result.by_status)}</section>
+      <section><h4>Fault categories</h4>${renderNamedCounts(result.fault_categories)}</section>
+      <section><h4>Recurring assets</h4>${renderNamedCounts([...(result.repeated_machines || []), ...(result.repeated_skus || [])])}</section>
+      <section><h4>Open incident age</h4>${renderCounts(result.open_age_days)}</section>
+      <section><h4>Recent monthly counts</h4>${monthly ? `<ul>${monthly}</ul>` : `<p class="note">No monthly data available.</p>`}</section>
+    </div>`;
 }
 
 // ---------------------------------------------------------- standalone mock CMMS
@@ -721,6 +795,19 @@ textInput.onkeypress = (e) => {
   if (e.key === "Enter") sendText();
 };
 
+$("refreshIncidentAnalytics").onclick = () => {
+  if (!geminiClient.isConnected()) {
+    renderIncidentAnalytics({ status: "ERROR", message: "Connect to AIMS before refreshing incident analytics." });
+    return;
+  }
+  $("refreshIncidentAnalytics").disabled = true;
+  $("incidentAnalytics").textContent = "Loading read-only AIMS incident summary...";
+  if (!geminiClient.sendAction("ui_summarize_incident_history")) {
+    $("refreshIncidentAnalytics").disabled = false;
+    renderIncidentAnalytics({ status: "ERROR", message: "The AIMS session is not ready. Try again." });
+  }
+};
+
 function sendText() {
   const text = textInput.value;
   if (text && geminiClient.isConnected()) {
@@ -755,6 +842,9 @@ function resetUI() {
   chatLog.innerHTML = "";
   $("timeline").innerHTML = "";
   $("proposalBox").innerHTML = $("createdBox").innerHTML = $("handoffBox").innerHTML = $("dupBox").innerHTML = "";
+  $("incidentSummaryBox").innerHTML = "";
+  $("incidentAnalytics").textContent = "Select Refresh summary to load AIMS incident trends.";
+  $("refreshIncidentAnalytics").disabled = false;
   $("machineBox").className = "kv muted";
   $("machineBox").textContent = "No incident target verified yet.";
   latencies = [];

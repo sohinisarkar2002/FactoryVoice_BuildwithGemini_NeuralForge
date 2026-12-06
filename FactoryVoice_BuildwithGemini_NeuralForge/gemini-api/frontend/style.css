@@ -379,6 +379,22 @@ header h1 { margin: 0; font-size: 1.6rem; }
 .alert.human { background: #f3e8fd; color: #7627bb; }
 .proposal { border: 1px dashed #f9ab00; border-radius: 8px; padding: 10px; margin: 8px 0; background: #fffdf5; }
 .proposal p { margin: 6px 0; font-size: 0.9rem; }
+.incident-summary { margin: 10px 0; padding: 10px; border: 1px solid #d2e3fc; border-radius: 8px; background: #f8fbff; }
+.incident-summary-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-weight: 700; }
+.incident-summary dl { display: grid; grid-template-columns: minmax(100px, 0.6fr) 1fr; gap: 4px 10px; margin: 10px 0; font-size: 0.82rem; }
+.incident-summary dt { color: #5f6368; }
+.incident-summary dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.incident-summary p { margin: 8px 0 0; font-size: 0.84rem; }
+.incident-analytics { font-size: 0.82rem; }
+.analytics-total { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.analytics-total b { font-size: 1.4rem; }
+.analytics-total small { color: #5f6368; }
+.analytics-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; }
+.analytics-grid section { padding: 8px; border: 1px solid #eee; border-radius: 6px; background: #fafafa; }
+.analytics-grid h4 { margin: 0 0 6px; font-size: 0.78rem; }
+.analytics-grid ul { list-style: none; padding: 0; margin: 0; }
+.analytics-grid li { display: flex; justify-content: space-between; gap: 6px; padding: 2px 0; }
+.analytics-grid li span { overflow-wrap: anywhere; }
 .row { display: flex; gap: 8px; }
 
 .timeline { max-height: 300px; overflow-y: auto; font-size: 0.82rem; }

@@ -122,10 +122,22 @@
               <div class="card" id="proposalCard">
                 <div class="card-title">Verified incident details &amp; proposal</div>
                 <div id="machineBox" class="kv muted">No incident target verified yet.</div>
+                <div id="incidentSummaryBox" aria-live="polite"></div>
                 <div id="dupBox"></div>
                 <div id="proposalBox"></div>
                 <div id="createdBox"></div>
                 <div id="handoffBox"></div>
+              </div>
+
+              <div class="card hidden" id="incidentAnalyticsCard">
+                <div class="card-title">
+                  AIMS incident history summary
+                  <button id="refreshIncidentAnalytics" class="btn tiny secondary" type="button">Refresh summary</button>
+                </div>
+                <p class="note">Read-only aggregate data; reporter names and incident descriptions are not shown.</p>
+                <div id="incidentAnalytics" class="incident-analytics" role="status" aria-live="polite">
+                  Select Refresh summary to load AIMS incident trends.
+                </div>
               </div>
 
               <div class="card">

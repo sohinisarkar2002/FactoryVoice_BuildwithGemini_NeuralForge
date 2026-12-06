@@ -26,6 +26,17 @@ from backend.cmms_adapter import CmmsAdapter
 logger = logging.getLogger(__name__)
 
 
+def _incident_summary(payload: dict[str, Any]) -> str:
+    categories = payload.get("categories") or ["OTHER"]
+    state = payload.get("reported_operating_state") or "UNKNOWN"
+    safety_concern = "Yes" if payload.get("safety_concern") else "No"
+    return (
+        f"Categories: {', '.join(categories)}. "
+        f"Operating state reported: {state}. "
+        f"Safety concern reported: {safety_concern}."
+    )
+
+
 class AimsAdapter(CmmsAdapter):
     supports_cancel = False
 
@@ -425,6 +436,7 @@ class AimsAdapter(CmmsAdapter):
         by_type: Counter[str] = Counter()
         by_status: Counter[str] = Counter()
         by_month: Counter[str] = Counter()
+        by_language: Counter[str] = Counter()
         machines: Counter[str] = Counter()
         skus: Counter[str] = Counter()
         fault_categories: Counter[str] = Counter()
@@ -434,8 +446,20 @@ class AimsAdapter(CmmsAdapter):
         for incident in incidents:
             incident_type = str(incident.get("incidentType") or "UNKNOWN").upper()
             status = str(incident.get("status") or "UNKNOWN").upper()
+            raw_language = incident.get("operatorLanguage")
+            language_key = (
+                str(raw_language).strip().casefold()
+                if isinstance(raw_language, str) and raw_language.strip()
+                else ""
+            )
+            language = {
+                "english": "English",
+                "hindi": "Hindi",
+                "bengali": "Bengali",
+            }.get(language_key, "OTHER" if language_key else "UNKNOWN")
             by_type[incident_type] += 1
             by_status[status] += 1
+            by_language[language] += 1
 
             created_at = self._parse_incident_datetime(incident.get("createdAt"))
             if created_at:
@@ -505,6 +529,7 @@ class AimsAdapter(CmmsAdapter):
             ],
             "by_type": dict(by_type),
             "by_status": dict(by_status),
+            "by_operator_language": dict(sorted(by_language.items())),
             "open_age_days": dict(open_age),
             "repeated_machines": repeated_assets(machines),
             "repeated_skus": repeated_assets(skus),
@@ -597,6 +622,7 @@ class AimsAdapter(CmmsAdapter):
         if incident_type == "LOCATION":
             normalized["warehouse_location"] = target_id
 
+        normalized["incident_summary"] = _incident_summary(normalized)
         canonical = json.dumps(
             normalized,
             sort_keys=True,
@@ -701,16 +727,8 @@ class AimsAdapter(CmmsAdapter):
                 "message": "Invalid idempotency key.",
             }
 
-        categories = payload.get("categories") or ["OTHER"]
-        state = payload.get("reported_operating_state") or "UNKNOWN"
         description = payload["description"]
-
-        ai_summary = (
-            f"Categories: {', '.join(categories)}. "
-            f"Operating state reported: {state}. "
-            f"Safety concern reported: "
-            f"{'Yes' if payload.get('safety_concern') else 'No'}."
-        )
+        ai_summary = _incident_summary(payload)
 
         body = {
             "incidentType": incident_type,
