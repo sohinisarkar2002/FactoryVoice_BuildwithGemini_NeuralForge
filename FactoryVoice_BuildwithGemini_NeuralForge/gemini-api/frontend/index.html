@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FactoryVoice - AIMS incident assistant</title>
+    <link rel="stylesheet" href="/static/style.css" />
+  </head>
+  <body>
+    <div class="container">
+      <header>
+        <div>
+          <h1>FactoryVoice</h1>
+          <div class="subtitle">
+            Multilingual voice assistant for verified incident reporting in AIMS
+          </div>
+        </div>
+        <div class="header-right">
+          <span id="cmmsBadge" class="badge" title="Incident records are saved in the shared AIMS history">
+            Loading integration&hellip;
+          </span>
+          <span id="latency" class="badge" title="Operator speech end to first agent audio (server-side, approximate)">
+            latency: &ndash;
+          </span>
+          <div id="status" class="status disconnected">Disconnected</div>
+        </div>
+      </header>
+
+      <main>
+        <div class="auth-section" id="auth-section">
+          <div class="description-box">
+            <h3>Report an incident with FactoryVoice</h3>
+            <ul>
+              <li>Report a machine, SKU, or general warehouse issue in English, Hindi, or Bengali.</li>
+              <li id="integrationDescription">The assistant checks AIMS for similar open incidents and reads back a proposed report.</li>
+              <li>Nothing is saved until you explicitly confirm by voice or with the on-screen button.</li>
+              <li id="saveDescription">Confirmed reports appear in the same incident history as manual AIMS reports.</li>
+            </ul>
+            <p class="note">
+              FactoryVoice is a reporting assistant, not a safety system. Follow site safety procedures and contact a
+              supervisor for unsafe conditions.
+            </p>
+          </div>
+          <div class="connect-controls">
+            <label for="languageSelect">Conversation language</label>
+            <select id="languageSelect">
+              <option value="English">English</option>
+              <option value="Hindi">हिन्दी (Hindi)</option>
+              <option value="Bengali">বাংলা (Bengali)</option>
+            </select>
+            <button id="connectBtn" class="btn" disabled>Start FactoryVoice</button>
+          </div>
+          <p id="connectionMessage" class="note connection-message" role="status">
+            Checking AIMS connection&hellip;
+          </p>
+        </div>
+
+        <div class="session-end-section hidden" id="session-end-section">
+          <h2>Session Ended</h2>
+          <button id="restartBtn" class="btn">Start New Session</button>
+        </div>
+
+        <div class="app-section hidden" id="app-section">
+          <div class="app-grid">
+            <!-- LEFT: voice + conversation -->
+            <div class="left-panel">
+              <div class="card">
+                <div class="card-title">Voice</div>
+                <div class="microphone-control">
+                  <label for="microphoneSelect">Microphone</label>
+                  <select id="microphoneSelect">
+                    <option value="">Default microphone</option>
+                  </select>
+                </div>
+                <div class="controls">
+                  <button id="micBtn" class="btn icon-btn">Start Mic</button>
+                  <button id="attachPhotoBtn" class="btn icon-btn secondary">Attach incident photo</button>
+                  <input id="photoInput" class="hidden" type="file" accept="image/jpeg,image/png,image/webp" />
+                  <button id="noiseBtn" class="btn icon-btn secondary" title="Plays synthetic machine-shop noise through the speakers so the mic hears it">
+                    Factory noise: off
+                  </button>
+                  <button id="disconnectBtn" class="btn icon-btn danger">Disconnect</button>
+                </div>
+                <p id="photoStatus" class="note" role="status">
+                  Optional: attach a photo for temporary Gemini analysis. It is not saved to AIMS.
+                </p>
+                <p id="micStatus" class="note" role="status">
+                  Select a microphone, then start the live mic to speak with Gemini.
+                </p>
+                <div class="meter"><div id="micLevel" class="meter-bar"></div></div>
+                <div class="note">
+                  Browser echo-cancellation, noise-suppression and auto-gain are on. You can interrupt the agent
+                  at any time, or correct yourself mid-sentence. If the conversation pauses, say “Hello” while the
+                  microphone and live connection are still active to continue with the same context.
+                </div>
+              </div>
+
+              <div class="card grow">
+                <div class="card-title">Conversation <span class="note">(live transcript)</span></div>
+                <div class="chat-log" id="chat-log"></div>
+                <div class="input-area">
+                  <input type="text" id="textInput" placeholder="Text fallback: type a message..." />
+                  <button id="sendBtn" class="btn">Send</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- RIGHT: workflow visibility -->
+            <div class="right-panel">
+              <div class="card">
+                <div class="card-title">Workflow state</div>
+                <ol class="stepper" id="stepper">
+                  <li data-step="listen">Report</li>
+                  <li data-step="verify">Target verified</li>
+                  <li data-step="dupe">Duplicate check</li>
+                  <li data-step="confirm">Read-back &amp; confirm</li>
+                  <li data-step="create">AIMS incident</li>
+                </ol>
+                <div id="stateBanner" class="banner info">Waiting for the operator&hellip;</div>
+              </div>
+
+              <div class="card" id="proposalCard">
+                <div class="card-title">Verified incident details &amp; proposal</div>
+                <div id="machineBox" class="kv muted">No incident target verified yet.</div>
+                <div id="dupBox"></div>
+                <div id="proposalBox"></div>
+                <div id="createdBox"></div>
+                <div id="handoffBox"></div>
+              </div>
+
+              <div class="card">
+                <div class="card-title">Agent actions <span class="note">(tool calls &amp; latency)</span></div>
+                <div id="timeline" class="timeline"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Synthetic CMMS view is available only in standalone mock mode. -->
+          <div class="card wide hidden" id="mockCmmsSection">
+            <div class="card-title">
+              Mock CMMS &mdash; live view
+              <span class="note">human approvals happen here; the agent can never approve</span>
+              <button id="resetBtn" class="btn tiny secondary" title="Re-seed synthetic data">Reset demo data</button>
+            </div>
+            <div id="metrics" class="metrics"></div>
+            <div class="cmms-grid">
+              <div>
+                <h4>Work orders</h4>
+                <div class="table-wrap"><table id="woTable"></table></div>
+              </div>
+              <div>
+                <h4>Audit trail</h4>
+                <div class="table-wrap"><table id="auditTable"></table></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+      <div class="footer" id="footerMessage">
+        FactoryVoice sends confirmed incident reports to AIMS. Do not use it for emergency response or equipment control.
+      </div>
+    </div>
+    <script src="/static/media-handler.js"></script>
+    <script src="/static/gemini-client.js"></script>
+    <script src="/static/main.js"></script>
+  </body>
+</html>

@@ -442,12 +442,12 @@ def aims_tool_declarations() -> list[dict]:
         },
         {
             "name": "lookup_incident_target",
-            "description": "Verify a MACHINE code or SKU against AIMS. OTHER incidents need no asset target. Always call before checking duplicates or proposing.",
+            "description": "Verify a MACHINE code or SKU against AIMS, or record the operator-stated warehouse location. OTHER incidents need no asset target. Always call before checking duplicates or proposing.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "incident_type": {"type": "STRING", "enum": ["MACHINE", "SKU", "OTHER"]},
-                    "identifier": {"type": "STRING", "description": "Machine code or SKU; omit for OTHER."},
+                    "incident_type": {"type": "STRING", "enum": ["MACHINE", "SKU", "LOCATION", "OTHER"]},
+                    "identifier": {"type": "STRING", "description": "Machine code, SKU, or aisle/rack/bin location; omit for OTHER."},
                 },
                 "required": ["incident_type"],
             },
@@ -458,7 +458,7 @@ def aims_tool_declarations() -> list[dict]:
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "incident_type": {"type": "STRING", "enum": ["MACHINE", "SKU", "OTHER"]},
+                    "incident_type": {"type": "STRING", "enum": ["MACHINE", "SKU", "LOCATION", "OTHER"]},
                     "identifier": {"type": "STRING"},
                     "categories": categories,
                     "symptoms": {"type": "STRING"},
@@ -472,8 +472,8 @@ def aims_tool_declarations() -> list[dict]:
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "incident_type": {"type": "STRING", "enum": ["MACHINE", "SKU", "OTHER"]},
-                    "identifier": {"type": "STRING"},
+                    "incident_type": {"type": "STRING", "enum": ["MACHINE", "SKU", "LOCATION", "OTHER"]},
+                    "identifier": {"type": "STRING", "description": "Verified machine code/SKU, warehouse location, or empty for OTHER."},
                     "description": {"type": "STRING"},
                     "categories": categories,
                     "reported_operating_state": {"type": "STRING", "enum": policy.OPERATING_STATES},
@@ -587,6 +587,16 @@ class AimsWorkflowSession(WorkflowSession):
                 "id": source["id"],
                 "name": source["name"],
             }
+        elif kind == "LOCATION":
+            if not code or len(code) > 150:
+                return {"status": "VALIDATION_ERROR", "message": "Provide a warehouse location of 1 to 150 characters."}
+            target = {
+                "incident_type": kind,
+                "identifier": code,
+                "id": None,
+                "name": "Warehouse location",
+            }
+            result = {"status": "VERIFIED", "message": "Warehouse location recorded."}
         elif kind == "OTHER":
             target = {
                 "incident_type": kind,
@@ -596,7 +606,7 @@ class AimsWorkflowSession(WorkflowSession):
             }
             result = {"status": "VERIFIED", "message": "General warehouse incident selected."}
         else:
-            return {"status": "VALIDATION_ERROR", "message": "Choose MACHINE, SKU, or OTHER."}
+            return {"status": "VALIDATION_ERROR", "message": "Choose MACHINE, SKU, LOCATION, or OTHER."}
 
         key = self._target_key(kind, target["identifier"])
         self.target_keys[key] = target
@@ -743,6 +753,167 @@ class AimsWorkflowSession(WorkflowSession):
     def snapshot(self) -> dict:
         snapshot = super().snapshot()
         snapshot["verified_targets"] = list(self.target_keys.values())
+        if snapshot["proposal"]:
+            snapshot["proposal"]["readback_delivered"] = self.proposal.get("readback_delivered", False)
+        return snapshot
+
+
+def aims_return_tool_declarations() -> list[dict]:
+    return [
+        {
+            "name": "lookup_return_sku",
+            "description": "Verify the exact return SKU against AIMS and retrieve its authoritative item ID and name before preparing a return.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {"sku": {"type": "STRING"}},
+                "required": ["sku"],
+            },
+        },
+        {
+            "name": "propose_return_request",
+            "description": "Prepare a return request for read-back only; it is not saved until the operator clearly confirms.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "sku": {"type": "STRING"},
+                    "quantity": {"type": "INTEGER"},
+                    "reason": {"type": "STRING"},
+                    "language": {"type": "STRING", "enum": ["English", "Hindi", "Bengali"]},
+                },
+                "required": ["sku", "quantity", "reason"],
+            },
+        },
+        {
+            "name": "confirm_and_create_return_request",
+            "description": "Submit the prepared AIMS return request only after a NEW operator utterance clearly confirms the read-back.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "proposal_id": {"type": "STRING"},
+                    "operator_confirmation_quote": {"type": "STRING"},
+                },
+                "required": ["proposal_id"],
+            },
+        },
+    ]
+
+
+class AimsReturnWorkflowSession(WorkflowSession):
+    """AIMS return-request workflow with the same explicit confirmation guard as incidents."""
+
+    def __init__(self, adapter: CmmsAdapter, actor: str = "operator"):
+        super().__init__(adapter, actor)
+        self.verified_items: dict[str, dict] = {}
+
+    def note_assistant_turn_complete(self) -> None:
+        proposal = self.proposal
+        if proposal and not proposal.get("confirmed") and not proposal.get("readback_delivered"):
+            proposal["readback_delivered"] = True
+            self._utterances_at_proposal = self.user_utterances
+            self._transcript_since_proposal = ""
+        super().note_assistant_turn_complete()
+
+    def lookup_return_sku(self, sku: str = "", **_) -> dict:
+        lookup_item = getattr(self.adapter, "lookup_item", None)
+        if lookup_item is None:
+            return {"status": "ERROR", "message": "SKU lookup is not available in this mode."}
+        result = lookup_item(sku)
+        if result.get("status") == "VERIFIED":
+            item = result["item"]
+            self.verified_items[item["sku"].upper()] = item
+        return result
+
+    def propose_return_request(self, sku: str = "", quantity: int = 0, reason: str = "",
+                               language: str | None = None, **_) -> dict:
+        code = str(sku or "").strip().upper()
+        item = self.verified_items.get(code)
+        if not item:
+            return {"status": "BLOCKED", "message": "Verify this SKU with lookup_return_sku first."}
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+            return {"status": "VALIDATION_ERROR", "message": "Quantity must be a positive whole number."}
+        prepare = getattr(self.adapter, "prepare_return_request", None)
+        if prepare is None:
+            return {"status": "ERROR", "message": "AIMS return requests are unavailable."}
+        result = prepare(item["sku"], quantity, reason)
+        if result.get("status") != "PREPARED":
+            return result
+        if self.language not in ("English", "Hindi", "Bengali"):
+            self.language = language if language in ("English", "Hindi", "Bengali") else "English"
+        if self.proposal and not self.proposal.get("confirmed"):
+            self.adapter.record_event("PROPOSAL_SUPERSEDED", actor="agent", request_id=self.session_id)
+        proposal = result["proposal"]
+        readback = (
+            f"Return request for {proposal['quantity']} of {proposal['sku']} "
+            f"({proposal['item_name']}). Reason: {proposal['reason']}."
+        )
+        self.proposal = {
+            "proposal_id": uuid.uuid4().hex[:8],
+            "prepared": result,
+            "readback": readback,
+            "confirmed": False,
+            "readback_delivered": False,
+            "created_at": time.time(),
+        }
+        self._transcript_since_proposal = ""
+        self._utterances_at_proposal = self.user_utterances
+        self.state = "AWAITING_CONFIRMATION"
+        return {
+            "status": "PROPOSED",
+            "proposal_id": self.proposal["proposal_id"],
+            "readback_text": readback,
+            "instruction": "Read every SKU, quantity, and reason back in the selected language. Then wait for a clear, explicit yes before submitting.",
+        }
+
+    def confirm_and_create_work_order(self, proposal_id: str = "", operator_confirmation_quote: str = "",
+                                      via_ui: bool = False, **_) -> dict:
+        proposal = self.proposal
+        if not proposal or proposal["proposal_id"] != proposal_id:
+            return {"status": "BLOCKED", "message": "No such pending return request."}
+        if not proposal.get("readback_delivered"):
+            return {"status": "BLOCKED", "message": "The read-back has not finished. Wait for it before confirming."}
+        if not via_ui and self.user_utterances <= self._utterances_at_proposal:
+            return {"status": "BLOCKED", "message": "Wait for a new operator confirmation after the read-back."}
+        return super().confirm_and_create_work_order(
+            proposal_id,
+            operator_confirmation_quote,
+            via_ui=via_ui,
+        )
+
+    def _create(self, proposal: dict) -> dict:
+        prepared = proposal["prepared"]
+        key = f"{self.session_id}-{prepared['payload_hash'][:16]}"
+        create = getattr(self.adapter, "create_return_request", None)
+        if create is None:
+            return {"status": "ERROR", "message": "AIMS return submission is unavailable."}
+        result = create(prepared["proposal"], key, prepared["confirmation_token"])
+        if result.get("status") in ("CREATED", "ALREADY_PROCESSED"):
+            request_id = result["return_request_id"]
+            if not any(row.get("return_request_id") == request_id for row in self.created):
+                self.created.append({"return_request_id": request_id})
+            self.state = "CREATED"
+            result["instruction"] = f"Tell the operator return request {request_id} was submitted for manager inspection."
+        else:
+            proposal["confirmed"] = False
+            result["instruction"] = "Tell the operator the return request was not confirmed as saved. Do not claim success."
+        return result
+
+    def tool_mapping(self, include_undo: bool = False) -> dict:
+        return {
+            "lookup_return_sku": self.lookup_return_sku,
+            "propose_return_request": self.propose_return_request,
+            "confirm_and_create_return_request": self.confirm_and_create_work_order,
+        }
+
+    def snapshot(self) -> dict:
+        snapshot = super().snapshot()
+        snapshot["verified_targets"] = [
+            {
+                "incident_type": "SKU",
+                "identifier": item["sku"],
+                "name": item["name"],
+            }
+            for item in self.verified_items.values()
+        ]
         if snapshot["proposal"]:
             snapshot["proposal"]["readback_delivered"] = self.proposal.get("readback_delivered", False)
         return snapshot

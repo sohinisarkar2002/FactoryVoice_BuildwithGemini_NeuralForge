@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { isAxiosError } from 'axios';
 import api from '../api';
@@ -27,14 +27,16 @@ interface Item {
 
 interface IncidentReport {
   id: string;
-  incidentType: 'SKU' | 'MACHINE' | 'OTHER';
+  incidentType: 'SKU' | 'MACHINE' | 'LOCATION' | 'OTHER';
   sku: string;
   itemName: string;
+  warehouseLocation?: string | null;
   message: string;
   status: 'Pending Review' | 'In Progress' | 'Escalated' | 'Awaiting Reporter Confirmation' | 'Resolved';
   source: 'MANUAL' | 'FACTORYVOICE';
   timestamp: string;
   reportedById?: string;
+  canReviewResolution?: boolean;
   resolutionNote?: string | null;
   resolutionFeedback?: string | null;
 }
@@ -67,11 +69,13 @@ interface ApiPickTask { id: string; status: 'PENDING' | 'IN_PROGRESS' | 'COMPLET
 // interface ApiIncident { id: string; message: string; status: 'PENDING_REVIEW' | 'RESOLVED'; createdAt: string; item: { sku: string; name: string }; }
 interface ApiIncident {
   id: string;
-  incidentType?: 'SKU' | 'MACHINE' | 'OTHER';
+  incidentType?: 'SKU' | 'MACHINE' | 'LOCATION' | 'OTHER';
+  warehouseLocation?: string | null;
   message: string;
   status: 'PENDING_REVIEW' | 'IN_PROGRESS' | 'ESCALATED' | 'AWAITING_VIEWER_CONFIRMATION' | 'RESOLVED';
   source?: 'MANUAL' | 'FACTORYVOICE';
   createdAt: string;
+  canReviewResolution?: boolean;
   reportedBy?: { id: string; name: string } | null;
   resolutionNote?: string | null;
   resolutionFeedback?: string | null;
@@ -93,6 +97,7 @@ interface RMA {
   quantity: number;
   reason: string;
   status: 'PENDING_INSPECTION' | 'RESTOCKED' | 'DAMAGED_SCRAPPED';
+  source?: 'MANUAL' | 'FACTORYVOICE';
   createdAt: string;
   item: { sku: string; name: string };
 }
@@ -128,7 +133,8 @@ export default function ViewerDashboard() {
   const [isAlertModalOpen, setIsAlertModalOpen] = useState(false);
   const [selectedSkuForAlert, setSelectedSkuForAlert] = useState('');
   const [selectedMachineCodeForAlert, setSelectedMachineCodeForAlert] = useState('');
-  const [selectedIncidentType, setSelectedIncidentType] = useState<'SKU' | 'MACHINE' | 'OTHER'>('SKU');
+  const [selectedIncidentType, setSelectedIncidentType] = useState<'SKU' | 'MACHINE' | 'LOCATION' | 'OTHER'>('SKU');
+  const [selectedWarehouseLocation, setSelectedWarehouseLocation] = useState('');
   const [alertMessage, setAlertMessage] = useState('');
   const [selectedFaultCategories, setSelectedFaultCategories] = useState<IncidentFaultCategory[]>(['OTHER']);
   const [reportedOperatingState, setReportedOperatingState] = useState<'RUNNING' | 'STOPPED' | 'UNKNOWN'>('UNKNOWN');
@@ -138,12 +144,17 @@ export default function ViewerDashboard() {
 const [incidentReportingMode, setIncidentReportingMode] =
   useState<'manual' | 'voice' | null>(null);
   const factoryVoiceFrame = useRef<HTMLIFrameElement>(null);
+  const returnFactoryVoiceFrame = useRef<HTMLIFrameElement>(null);
   const factoryVoiceUrl = import.meta.env.VITE_FACTORYVOICE_URL || 'http://localhost:8000';
   const factoryVoiceOrigin = new URL(factoryVoiceUrl, window.location.origin).origin;
+  const returnFactoryVoiceUrl = new URL(factoryVoiceUrl, window.location.origin);
+  returnFactoryVoiceUrl.searchParams.set('flow', 'return');
 
   // RMA filing state
   const [isRmaModalOpen, setIsRmaModalOpen] = useState(false);
   const [rmaForm, setRmaForm] = useState({ itemId: '', quantity: 1, reason: '' });
+  const [rmaSku, setRmaSku] = useState('');
+  const [isReturnVoiceOpen, setIsReturnVoiceOpen] = useState(false);
   const [myRmas, setMyRmas] = useState<RMA[]>([]);
   const [isCycleCountModalOpen, setIsCycleCountModalOpen] = useState(false);
   const [cycleCountForm, setCycleCountForm] = useState({ itemId: '', physicalCount: '', notes: '' });
@@ -164,6 +175,13 @@ const [incidentReportingMode, setIncidentReportingMode] =
   const userString = sessionStorage.getItem('user');
   const user = userString ? JSON.parse(userString) : null;
   const token = sessionStorage.getItem('token');
+  const pendingResolutionReviews = incidents.filter(
+    incident => incident.canReviewResolution
+  );
+  const incidentActionCount = incidents.filter(
+    incident => incident.status === 'Pending Review'
+      || incident.canReviewResolution
+  ).length;
 
   const fetchInventory = async (search = searchTerm, category = categoryFilter, page = currentPage, sort = sortField, order = sortOrder) => {
     try {
@@ -218,7 +236,9 @@ const [incidentReportingMode, setIncidentReportingMode] =
         itemName: incident.item?.name
           ?? incident.machine?.machineName
           ?? incident.machine?.machine_name
+          ?? incident.warehouseLocation
           ?? 'General incident',
+        warehouseLocation: incident.warehouseLocation,
         message: incident.message,
         status:
           incident.status === 'RESOLVED' ? 'Resolved' :
@@ -229,6 +249,7 @@ const [incidentReportingMode, setIncidentReportingMode] =
         source: incident.source ?? 'MANUAL',
         timestamp: new Date(incident.createdAt).toLocaleString(),
         reportedById: incident.reportedBy?.id,
+        canReviewResolution: incident.canReviewResolution,
         resolutionNote: incident.resolutionNote,
         resolutionFeedback: incident.resolutionFeedback
       })));
@@ -262,7 +283,7 @@ const [incidentReportingMode, setIncidentReportingMode] =
     await reviewIncidentResolution(resolutionReviewIncident.id, false, resolutionFeedback.trim());
   };
 
-  const fetchReturnsAndCounts = async () => {
+  const fetchReturnsAndCounts = useCallback(async () => {
     try {
       const headers = { Authorization: `Bearer ${token}` };
       const [rmasResponse, countsResponse] = await Promise.all([
@@ -274,7 +295,7 @@ const [incidentReportingMode, setIncidentReportingMode] =
     } catch {
       setError('Failed to load returns or cycle counts.');
     }
-  };
+  }, [token]);
 
   useEffect(() => {
     if (!token || user?.role !== 'VIEWER') {
@@ -315,6 +336,26 @@ const [incidentReportingMode, setIncidentReportingMode] =
     window.addEventListener('message', handleFactoryVoiceMessage);
     return () => window.removeEventListener('message', handleFactoryVoiceMessage);
   }, [factoryVoiceOrigin, incidentReportingMode, token]);
+
+  useEffect(() => {
+    if (!isReturnVoiceOpen || !token) return;
+    const handleFactoryVoiceMessage = (event: MessageEvent) => {
+      if (
+        event.origin !== factoryVoiceOrigin
+        || event.source !== returnFactoryVoiceFrame.current?.contentWindow
+      ) return;
+      if (event.data?.type === 'factoryvoice-ready') {
+        returnFactoryVoiceFrame.current?.contentWindow?.postMessage(
+          { type: 'factoryvoice-auth', token },
+          factoryVoiceOrigin
+        );
+      } else if (event.data?.type === 'factoryvoice-return-submitted') {
+        void fetchReturnsAndCounts();
+      }
+    };
+    window.addEventListener('message', handleFactoryVoiceMessage);
+    return () => window.removeEventListener('message', handleFactoryVoiceMessage);
+  }, [factoryVoiceOrigin, isReturnVoiceOpen, token, fetchReturnsAndCounts]);
 
   useEffect(() => {
     if (token && user?.role === 'VIEWER') fetchInventory();
@@ -366,9 +407,29 @@ const [incidentReportingMode, setIncidentReportingMode] =
       await fetchReturnsAndCounts();
       setIsRmaModalOpen(false);
       setRmaForm({ itemId: '', quantity: 1, reason: '' });
+      setRmaSku('');
       toast.success('Return request submitted for inspection.');
     } catch (rmaError) {
       toast.error(isAxiosError(rmaError) ? rmaError.response?.data?.message || 'Failed to submit return.' : 'Failed to submit return.');
+    }
+  };
+
+  const lookupReturnSku = async () => {
+    const sku = rmaSku.trim();
+    if (!sku) {
+      toast.error('Enter an exact SKU to look up.');
+      return;
+    }
+    try {
+      const response = await api.get('/api/items/lookup', {
+        headers: { Authorization: `Bearer ${token}` },
+        params: { code: sku },
+      });
+      setRmaForm(current => ({ ...current, itemId: response.data.id }));
+      setRmaSku(response.data.sku);
+      toast.success(`Return item selected: ${response.data.sku}`);
+    } catch (lookupError) {
+      toast.error(isAxiosError(lookupError) ? lookupError.response?.data?.message || 'SKU lookup failed.' : 'SKU lookup failed.');
     }
   };
 
@@ -467,6 +528,13 @@ const [incidentReportingMode, setIncidentReportingMode] =
           return;
         }
         payload = { ...payload, machineId: machineResponse.data.machine.id };
+      } else if (selectedIncidentType === 'LOCATION') {
+        const location = selectedWarehouseLocation.trim();
+        if (!location) {
+          toast.error('Enter the affected warehouse location.');
+          return;
+        }
+        payload = { ...payload, warehouseLocation: location };
       }
 
       await api.post('/api/orders/incidents', payload, { headers: { Authorization: `Bearer ${token}` } });
@@ -482,6 +550,7 @@ const [incidentReportingMode, setIncidentReportingMode] =
   const resetAlertForm = () => {
     setSelectedSkuForAlert('');
     setSelectedMachineCodeForAlert('');
+    setSelectedWarehouseLocation('');
     setSelectedIncidentType('SKU');
     setAlertMessage('');
     setSelectedFaultCategories(['OTHER']);
@@ -555,7 +624,7 @@ const [incidentReportingMode, setIncidentReportingMode] =
           {[
             { key: 'directory', label: 'Inventory Directory',  icon: <Layers size={15} /> },
             { key: 'queue',     label: 'Active Pick Queue',     icon: <ClipboardList size={15} />, badge: pickQueue.length, badgeClass: 'bg-sky-100 text-sky-800' },
-            { key: 'incidents', label: 'Incident Reports',      icon: <ShieldAlert size={15} />, badge: incidents.filter(i => i.status === 'Pending Review').length, badgeClass: 'bg-amber-100 text-amber-800' },
+            { key: 'incidents', label: 'Incident Reports',      icon: <ShieldAlert size={15} />, badge: incidentActionCount, badgeClass: 'bg-amber-100 text-amber-800' },
             { key: 'returns',   label: 'Returns',               icon: <RotateCcw size={15} />, badge: myRmas.filter(r => r.status === 'PENDING_INSPECTION').length, badgeClass: 'bg-amber-100 text-amber-800' },
             { key: 'counts',    label: 'Cycle Counts',          icon: <CheckCircle size={15} />, badge: cycleCounts.filter(c => c.status === 'SUBMITTED').length, badgeClass: 'bg-blue-100 text-blue-800' },
           ].map(t => (
@@ -863,7 +932,7 @@ const [incidentReportingMode, setIncidentReportingMode] =
                   <h3 className="font-bold text-gray-800">Manual Reporting</h3>
                 </div>
                 <p className="text-sm text-gray-500">
-                  Enter an SKU, machine or other issue and submit an incident report.
+                  Enter an SKU, machine, warehouse location, or other issue and submit an incident report.
                 </p>
               </button>
 
@@ -918,9 +987,14 @@ const [incidentReportingMode, setIncidentReportingMode] =
             )}
 
             {/* Incident history */}
-            <div className="bg-white shadow-sm rounded-lg border border-gray-200 overflow-hidden">
+            <div id="incident-history" className="bg-white shadow-sm rounded-lg border border-gray-200 overflow-hidden">
               <div className="px-5 py-4 border-b border-gray-200">
                 <h3 className="font-semibold text-gray-800">Incident History</h3>
+                {pendingResolutionReviews.length > 0 && (
+                  <p role="status" className="mt-2 text-sm text-violet-800">
+                    {pendingResolutionReviews.length} incident{pendingResolutionReviews.length === 1 ? '' : 's'} marked resolved by a manager need{pendingResolutionReviews.length === 1 ? 's' : ''} your confirmation. Review the manager update and choose “Confirm resolved” or “Still unresolved” below.
+                  </p>
+                )}
               </div>
 
               <div className="overflow-x-auto">
@@ -957,14 +1031,18 @@ const [incidentReportingMode, setIncidentReportingMode] =
                       </tr>
                     ) : (
                       incidents.map(inc => (
-                        <tr key={inc.id} className="hover:bg-gray-50">
+                        <tr key={inc.id} className={`hover:bg-gray-50 ${
+                          inc.canReviewResolution
+                            ? 'bg-violet-50'
+                            : ''
+                        }`}>
                           <td className="px-6 py-4 text-sm font-bold text-gray-900">
                             <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400">{inc.incidentType}</span>
                             <br />
-                            {inc.sku}
+                            {inc.incidentType === 'LOCATION' ? inc.warehouseLocation : inc.sku}
                             <br />
                             <span className="text-xs font-normal text-gray-500">
-                              {inc.itemName}
+                              {inc.incidentType === 'LOCATION' ? 'Warehouse location' : inc.itemName}
                             </span>
                           </td>
 
@@ -1008,15 +1086,16 @@ const [incidentReportingMode, setIncidentReportingMode] =
                             </span>
                           </td>
                           <td className="px-6 py-4 text-sm">
-                            {inc.status === 'Awaiting Reporter Confirmation' && inc.reportedById === user?.id ? (
+                            {inc.canReviewResolution ? (
                               <div className="flex flex-col items-start gap-2">
+                                <span className="text-xs font-medium text-violet-800">Please confirm the manager’s update:</span>
                                 <button
                                   type="button"
                                   onClick={() => void reviewIncidentResolution(inc.id, true)}
                                   disabled={isResolutionReviewSubmitting}
                                   className="text-xs font-semibold text-emerald-700 hover:text-emerald-900"
                                 >
-                                  Confirm resolved
+                                  Confirm
                                 </button>
                                 <button
                                   type="button"
@@ -1026,7 +1105,7 @@ const [incidentReportingMode, setIncidentReportingMode] =
                                   }}
                                   className="text-xs font-semibold text-rose-700 hover:text-rose-900"
                                 >
-                                  Still unresolved
+                                  Reopen Incident
                                 </button>
                               </div>
                             ) : inc.status === 'Awaiting Reporter Confirmation' ? (
@@ -1049,8 +1128,35 @@ const [incidentReportingMode, setIncidentReportingMode] =
           <div className="px-4 py-2 sm:px-0">
             <div className="flex justify-between items-center mb-6">
               <div><h2 className="text-2xl font-semibold text-gray-800">My Return Requests</h2><p className="text-sm text-gray-500 mt-1">Log damaged, incorrect, or customer-returned stock for inspection.</p></div>
-              <button onClick={() => setIsRmaModalOpen(true)} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-semibold flex items-center gap-2"><PlusCircle size={18} /> New Return</button>
+              <div className="flex gap-2">
+                <button onClick={() => setIsReturnVoiceOpen(open => !open)} className="bg-violet-600 hover:bg-violet-700 text-white px-4 py-2 rounded-md text-sm font-semibold flex items-center gap-2"><Play size={18} /> FactoryVoice</button>
+                <button onClick={() => setIsRmaModalOpen(true)} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-semibold flex items-center gap-2"><PlusCircle size={18} /> New Return</button>
+              </div>
             </div>
+            {isReturnVoiceOpen && (
+              <div className="bg-white border border-gray-200 rounded-lg shadow-sm p-5 mb-6">
+                <div className="flex justify-between items-center mb-3">
+                  <div>
+                    <h3 className="text-lg font-bold text-gray-800">FactoryVoice Return Assistant</h3>
+                    <p className="text-sm text-gray-500">Verify any AIMS SKU, quantity, and defect reason by voice.</p>
+                  </div>
+                  <button onClick={() => setIsReturnVoiceOpen(false)} className="text-sm text-gray-500 hover:text-gray-800">Close</button>
+                </div>
+                <iframe
+                  ref={returnFactoryVoiceFrame}
+                  src={returnFactoryVoiceUrl.toString()}
+                  title="FactoryVoice return request assistant"
+                  allow="microphone; autoplay"
+                  referrerPolicy="strict-origin"
+                  onLoad={() => returnFactoryVoiceFrame.current?.contentWindow?.postMessage(
+                    { type: 'factoryvoice-auth', token },
+                    factoryVoiceOrigin
+                  )}
+                  className="w-full rounded-md border border-gray-200"
+                  style={{ height: 'min(900px, 85vh)' }}
+                />
+              </div>
+            )}
             <div className="bg-white shadow-sm rounded-lg border border-gray-200 overflow-hidden">
               <table className="min-w-full divide-y divide-gray-200"><thead className="bg-gray-50"><tr><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Item</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Qty</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Reason</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Submitted</th></tr></thead>
                 <tbody className="divide-y divide-gray-200">{myRmas.length === 0 ? <tr><td colSpan={5} className="px-6 py-12 text-center text-gray-500">No return requests submitted.</td></tr> : myRmas.map(rma => <tr key={rma.id}><td className="px-6 py-4 text-sm font-semibold">{rma.item.sku}<div className="font-normal text-gray-500">{rma.item.name}</div></td><td className="px-6 py-4 text-sm">{rma.quantity}</td><td className="px-6 py-4 text-sm text-gray-700">{rma.reason}</td><td className="px-6 py-4 text-sm"><span className="px-2 py-1 rounded text-xs font-bold bg-amber-100 text-amber-800">{rma.status.replace('_', ' ')}</span></td><td className="px-6 py-4 text-sm text-gray-500">{new Date(rma.createdAt).toLocaleString()}</td></tr>)}</tbody>
@@ -1107,11 +1213,12 @@ const [incidentReportingMode, setIncidentReportingMode] =
                 <label className="block text-xs font-medium text-gray-500 uppercase mb-1">Incident type</label>
                 <select
                   value={selectedIncidentType}
-                  onChange={(e) => setSelectedIncidentType(e.target.value as 'SKU' | 'MACHINE' | 'OTHER')}
+                  onChange={(e) => setSelectedIncidentType(e.target.value as 'SKU' | 'MACHINE' | 'LOCATION' | 'OTHER')}
                   className="w-full border border-gray-300 rounded p-2 text-sm bg-white focus:ring-amber-500 focus:border-amber-500"
                 >
                   <option value="SKU">SKU / inventory</option>
                   <option value="MACHINE">Machine</option>
+                  <option value="LOCATION">Warehouse location</option>
                   <option value="OTHER">Other warehouse issue</option>
                 </select>
               </div>
@@ -1139,6 +1246,19 @@ const [incidentReportingMode, setIncidentReportingMode] =
                     onChange={(e) => setSelectedMachineCodeForAlert(e.target.value)}
                     className="w-full border border-gray-300 rounded p-2 text-sm"
                     placeholder="e.g. M-102"
+                    required
+                  />
+                </div>
+              )}
+              {selectedIncidentType === 'LOCATION' && (
+                <div className="mb-4">
+                  <label className="block text-xs font-medium text-gray-500 uppercase mb-1">Affected warehouse location</label>
+                  <input
+                    value={selectedWarehouseLocation}
+                    onChange={(e) => setSelectedWarehouseLocation(e.target.value)}
+                    className="w-full border border-gray-300 rounded p-2 text-sm"
+                    placeholder="e.g. Aisle 4, Rack B, Bin 12"
+                    maxLength={150}
                     required
                   />
                 </div>
@@ -1254,7 +1374,31 @@ const [incidentReportingMode, setIncidentReportingMode] =
       )}
 
       {isRmaModalOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4"><div className="bg-white p-6 rounded-lg w-full max-w-md shadow-2xl"><h3 className="text-xl font-bold text-gray-800 mb-2">Create Return Request</h3><p className="text-sm text-gray-600 mb-4">Returns remain pending until a manager inspects and resolves them.</p><form onSubmit={submitRma} className="space-y-4"><select value={rmaForm.itemId} onChange={e => setRmaForm({ ...rmaForm, itemId: e.target.value })} required className="w-full border border-gray-300 rounded p-2"><option value="">Select item…</option>{items.map(item => <option key={item.id} value={item.id}>{item.sku} — {item.name}</option>)}</select><input type="number" min="1" required value={rmaForm.quantity} onChange={e => setRmaForm({ ...rmaForm, quantity: Number(e.target.value) })} className="w-full border border-gray-300 rounded p-2" placeholder="Quantity" /><textarea required value={rmaForm.reason} onChange={e => setRmaForm({ ...rmaForm, reason: e.target.value })} className="w-full border border-gray-300 rounded p-2 h-24" placeholder="Reason for return / damage details" /><div className="flex justify-end gap-3"><button type="button" onClick={() => setIsRmaModalOpen(false)} className="px-4 py-2 bg-gray-100 rounded">Cancel</button><button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded">Submit Return</button></div></form></div></div>
+        <div className="fixed inset-0 bg-black bg-opacity-60 flex items-center justify-center z-50 p-4">
+          <div className="bg-white p-6 rounded-lg w-full max-w-md shadow-2xl">
+            <h3 className="text-xl font-bold text-gray-800 mb-2">Create Return Request</h3>
+            <p className="text-sm text-gray-600 mb-4">Returns remain pending until a manager inspects and resolves them.</p>
+            <form onSubmit={submitRma} className="space-y-4">
+              <label className="block text-sm font-medium text-gray-700">
+                Look up any exact SKU
+                <div className="flex gap-2 mt-1">
+                  <input value={rmaSku} onChange={e => setRmaSku(e.target.value)} className="min-w-0 flex-1 border border-gray-300 rounded p-2" placeholder="Enter SKU" />
+                  <button type="button" onClick={lookupReturnSku} className="px-3 py-2 bg-gray-100 rounded text-sm font-semibold">Find SKU</button>
+                </div>
+              </label>
+              <select value={rmaForm.itemId} onChange={e => setRmaForm({ ...rmaForm, itemId: e.target.value })} required className="w-full border border-gray-300 rounded p-2">
+                <option value="">Or select an item from this page…</option>
+                {items.map(item => <option key={item.id} value={item.id}>{item.sku} — {item.name}</option>)}
+              </select>
+              <input type="number" min="1" required value={rmaForm.quantity} onChange={e => setRmaForm({ ...rmaForm, quantity: Number(e.target.value) })} className="w-full border border-gray-300 rounded p-2" placeholder="Quantity" />
+              <textarea required value={rmaForm.reason} onChange={e => setRmaForm({ ...rmaForm, reason: e.target.value })} className="w-full border border-gray-300 rounded p-2 h-24" placeholder="Reason for return / damage details" />
+              <div className="flex justify-end gap-3">
+                <button type="button" onClick={() => setIsRmaModalOpen(false)} className="px-4 py-2 bg-gray-100 rounded">Cancel</button>
+                <button type="submit" className="px-4 py-2 bg-blue-600 text-white rounded">Submit Return</button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
 
       {isCycleCountModalOpen && (

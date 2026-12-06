@@ -4,7 +4,9 @@ import pytest
 
 from FactoryVoice_BuildwithGemini_NeuralForge.backend.workflow import (
     AimsWorkflowSession,
+    AimsReturnWorkflowSession,
     WorkflowSession,
+    aims_return_tool_declarations,
     aims_tool_declarations,
     classify_confirmation,
     tool_declarations,
@@ -205,6 +207,7 @@ class FakeAimsAdapter:
     def __init__(self, duplicate=False):
         self.duplicate = duplicate
         self.created = []
+        self.return_requests = []
 
     def lookup_machine(self, code):
         return {
@@ -257,6 +260,27 @@ class FakeAimsAdapter:
             "work_order": {"work_order_id": "aims-incident-id", "state": "PENDING_REVIEW"},
         }
 
+    def prepare_return_request(self, sku, quantity, reason):
+        return {
+            "status": "PREPARED",
+            "proposal": {
+                "item_id": "item-id",
+                "sku": sku,
+                "item_name": "Packing tape",
+                "quantity": quantity,
+                "reason": reason,
+            },
+            "payload_hash": "return-payload-hash",
+            "confirmation_token": "signed-return",
+        }
+
+    def create_return_request(self, payload, idempotency_key, confirmation_token):
+        self.return_requests.append((payload, idempotency_key, confirmation_token))
+        return {
+            "status": "CREATED",
+            "return_request_id": "return-request-id",
+        }
+
     def record_event(self, *_args, **_kwargs):
         return {"status": "OK"}
 
@@ -266,7 +290,7 @@ class FakeAimsAdapter:
 
 @pytest.mark.parametrize(
     ("incident_type", "identifier"),
-    [("MACHINE", "M102"), ("SKU", "SKU-22"), ("OTHER", "")],
+    [("MACHINE", "M102"), ("SKU", "SKU-22"), ("LOCATION", "Aisle 2 / Rack C"), ("OTHER", "")],
 )
 def test_aims_categories_wait_for_explicit_confirmation(incident_type, identifier):
     adapter = FakeAimsAdapter()
@@ -287,6 +311,32 @@ def test_aims_categories_wait_for_explicit_confirmation(incident_type, identifie
     assert result["status"] == "CREATED"
     assert len(adapter.created) == 1
     assert adapter.created[0]["incident_type"] == incident_type
+
+
+def test_aims_return_requires_readback_and_explicit_confirmation():
+    adapter = FakeAimsAdapter()
+    workflow = AimsReturnWorkflowSession(adapter)
+    workflow.language = "English"
+    assert workflow.lookup_return_sku("SKU-22")["status"] == "VERIFIED"
+    proposal = workflow.propose_return_request("SKU-22", 2, "Damaged packaging")
+    assert proposal["status"] == "PROPOSED"
+    assert adapter.return_requests == []
+    assert workflow.confirm_and_create_work_order(proposal["proposal_id"])["status"] == "BLOCKED"
+
+    workflow.note_assistant_turn_complete()
+    operator_says(workflow, "Yes, submit it")
+    result = workflow.confirm_and_create_work_order(proposal["proposal_id"], "Yes, submit it")
+
+    assert result["status"] == "CREATED"
+    assert result["return_request_id"] == "return-request-id"
+    assert adapter.return_requests[0][0]["quantity"] == 2
+    assert adapter.return_requests[0][0]["reason"] == "Damaged packaging"
+    assert {tool["name"] for tool in aims_return_tool_declarations()} == set(workflow.tool_mapping())
+
+
+def test_aims_return_cannot_prepare_unverified_sku():
+    workflow = AimsReturnWorkflowSession(FakeAimsAdapter())
+    assert workflow.propose_return_request("SKU-22", 1, "Defective")["status"] == "BLOCKED"
 
 
 def test_aims_duplicate_requires_operator_to_request_new_incident():

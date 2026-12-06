@@ -27,9 +27,16 @@ const userRepository = AppDataSource.getRepository(User);
 const locationRepository = AppDataSource.getRepository(Location);
 const balanceRepository = AppDataSource.getRepository(InventoryBalance);
 
-const presentIncident = (incident: Incident) => ({
+const presentIncident = (incident: Incident, viewerId?: string) => ({
   id: incident.id,
   incidentType: incident.incidentType,
+  warehouseLocation: incident.warehouseLocation,
+  canReviewResolution: Boolean(
+    viewerId
+    &&
+    incident.status === 'AWAITING_VIEWER_CONFIRMATION'
+    && incident.reportedBy?.id === viewerId
+  ),
   item: incident.item
     ? { id: incident.item.id, sku: incident.item.sku, name: incident.item.name }
     : null,
@@ -66,6 +73,7 @@ const incidentMatchesRequest = (
     incidentType: Incident['incidentType'];
     itemId: string | null;
     machineId: string | null;
+    warehouseLocation: string | null;
     message: string;
     source: Incident['source'];
     operatorLanguage: string | null;
@@ -77,6 +85,7 @@ const incidentMatchesRequest = (
   && incident.incidentType === request.incidentType
   && (incident.item?.id ?? null) === request.itemId
   && (incident.machine?.id ?? null) === request.machineId
+  && (incident.warehouseLocation ?? null) === request.warehouseLocation
   && incident.message === request.message
   && incident.source === request.source
   && incident.operatorLanguage === request.operatorLanguage
@@ -476,6 +485,7 @@ export class OrderController {
       incidentType,
       itemId,
       machineId,
+      warehouseLocation,
       message,
       source,
       operatorLanguage,
@@ -499,33 +509,45 @@ export class OrderController {
 
     // Determine incident type.
     // Existing AIMS frontend requests without incidentType remain SKU incidents.
-    const type: 'SKU' | 'MACHINE' | 'OTHER' =
+    const type: 'SKU' | 'MACHINE' | 'LOCATION' | 'OTHER' =
       incidentType ?? (machineId ? 'MACHINE' : 'SKU');
     const normalizedItemId = typeof itemId === 'string' ? itemId.trim() : '';
     const normalizedMachineId = typeof machineId === 'string' ? machineId.trim() : '';
+    const normalizedWarehouseLocation = typeof warehouseLocation === 'string'
+      ? warehouseLocation.trim()
+      : '';
 
-    if (!['SKU', 'MACHINE', 'OTHER'].includes(type)) {
+    if (!['SKU', 'MACHINE', 'LOCATION', 'OTHER'].includes(type)) {
       return res.status(400).json({
-        message: 'Invalid incident type. Use SKU, MACHINE, or OTHER.'
+        message: 'Invalid incident type. Use SKU, MACHINE, LOCATION, or OTHER.'
       });
+    }
+    if (normalizedWarehouseLocation.length > 150) {
+      return res.status(400).json({ message: 'Warehouse location must be 150 characters or fewer.' });
     }
 
     // Each incident must belong to exactly one target.
-    if (type === 'SKU' && (!normalizedItemId || machineId)) {
+    if (type === 'SKU' && (!normalizedItemId || machineId || normalizedWarehouseLocation)) {
       return res.status(400).json({
-        message: 'A SKU incident requires itemId and must not include machineId.'
+        message: 'A SKU incident requires itemId and must not include machineId or warehouseLocation.'
       });
     }
 
-    if (type === 'MACHINE' && (!normalizedMachineId || itemId)) {
+    if (type === 'MACHINE' && (!normalizedMachineId || itemId || normalizedWarehouseLocation)) {
       return res.status(400).json({
-        message: 'A MACHINE incident requires machineId and must not include itemId.'
+        message: 'A MACHINE incident requires machineId and must not include itemId or warehouseLocation.'
       });
     }
 
-    if (type === 'OTHER' && (itemId || machineId)) {
+    if (type === 'LOCATION' && (!normalizedWarehouseLocation || itemId || machineId)) {
       return res.status(400).json({
-        message: 'An OTHER incident must not include itemId or machineId.'
+        message: 'A LOCATION incident requires warehouseLocation and must not include itemId or machineId.'
+      });
+    }
+
+    if (type === 'OTHER' && (itemId || machineId || normalizedWarehouseLocation)) {
+      return res.status(400).json({
+        message: 'An OTHER incident must not include itemId, machineId, or warehouseLocation.'
       });
     }
 
@@ -613,6 +635,7 @@ export class OrderController {
       incidentType: type,
       itemId: type === 'SKU' ? normalizedItemId : null,
       machineId: type === 'MACHINE' ? normalizedMachineId : null,
+      warehouseLocation: type === 'LOCATION' ? normalizedWarehouseLocation : null,
       message: normalizedMessage,
       source: incidentSource,
       operatorLanguage: normalizedOperatorLanguage,
@@ -675,6 +698,7 @@ export class OrderController {
       incidentType: type,
       item,
       machine,
+      warehouseLocation: type === 'LOCATION' ? normalizedWarehouseLocation : null,
       reportedBy: reporter,
       message: normalizedMessage,
       source: incidentSource,
@@ -704,6 +728,8 @@ export class OrderController {
       ? `machine ${machine.machineName} (${machine.machineCode})`
       : item
         ? `item ${item.name} (${item.sku})`
+        : type === 'LOCATION'
+          ? `warehouse location ${normalizedWarehouseLocation}`
         : 'general warehouse';
 
     await createNotification(
@@ -895,7 +921,7 @@ export class OrderController {
     return res.json(presentIncident(incident));
   }
 
-  static async listIncidents(_req: AuthRequest, res: Response) {
+  static async listIncidents(req: AuthRequest, res: Response) {
     const incidents = await incidentRepository.find({
       relations: {
         item: true,
@@ -908,7 +934,7 @@ export class OrderController {
     });
 
     return res.json(
-      incidents.map(presentIncident)
+      incidents.map(incident => presentIncident(incident, req.user?.id))
     );
   }
 
@@ -916,13 +942,15 @@ export class OrderController {
     const incidentType = String(req.query.incidentType || '').toUpperCase();
     const itemId = String(req.query.itemId || '');
     const machineId = String(req.query.machineId || '');
+    const warehouseLocation = String(req.query.warehouseLocation || '').trim();
 
-    if (!['SKU', 'MACHINE', 'OTHER'].includes(incidentType)) {
+    if (!['SKU', 'MACHINE', 'LOCATION', 'OTHER'].includes(incidentType)) {
       return res.status(400).json({ message: 'A valid incidentType is required.' });
     }
     if ((incidentType === 'SKU' && (!itemId || machineId))
       || (incidentType === 'MACHINE' && (!machineId || itemId))
-      || (incidentType === 'OTHER' && (itemId || machineId))) {
+      || (incidentType === 'LOCATION' && (!warehouseLocation || itemId || machineId))
+      || (incidentType === 'OTHER' && (itemId || machineId || warehouseLocation))) {
       return res.status(400).json({ message: 'Incident target does not match incidentType.' });
     }
 
@@ -938,9 +966,11 @@ export class OrderController {
       query.andWhere('item.id = :itemId', { itemId });
     } else if (incidentType === 'MACHINE') {
       query.andWhere('machine.id = :machineId', { machineId });
+    } else if (incidentType === 'LOCATION') {
+      query.andWhere('incident.warehouseLocation = :warehouseLocation', { warehouseLocation });
     }
 
     const incidents = await query.orderBy('incident.createdAt', 'DESC').getMany();
-    return res.json(incidents.map(presentIncident));
+    return res.json(incidents.map(incident => presentIncident(incident, req.user?.id)));
   }
 }

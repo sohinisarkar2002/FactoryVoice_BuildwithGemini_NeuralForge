@@ -84,6 +84,7 @@ interface RMA {
   quantity: number;
   reason: string;
   status: 'PENDING_INSPECTION' | 'RESTOCKED' | 'DAMAGED_SCRAPPED';
+  source?: 'MANUAL' | 'FACTORYVOICE';
   resolutionNote: string | null;
   createdAt: string;
   item: { sku: string; name: string };
@@ -130,7 +131,8 @@ export default function ManagerDashboard() {
   // Incidents
   interface ApiIncidentFull {
     id: string;
-    incidentType: 'SKU' | 'MACHINE' | 'OTHER';
+    incidentType: 'SKU' | 'MACHINE' | 'LOCATION' | 'OTHER';
+    warehouseLocation?: string | null;
     message: string;
     status: 'PENDING_REVIEW' | 'IN_PROGRESS' | 'ESCALATED' | 'AWAITING_VIEWER_CONFIRMATION' | 'RESOLVED';
     source: 'MANUAL' | 'FACTORYVOICE';
@@ -888,7 +890,7 @@ export default function ManagerDashboard() {
                           <tbody className="divide-y divide-gray-200">
                             {rmas.map(rma => (
                               <tr key={rma.id} className="hover:bg-gray-50">
-                                <td className="px-4 py-3 font-mono text-xs text-emerald-700 font-semibold">{rma.item.sku}<div className="text-gray-500 font-sans font-normal">{rma.item.name}</div></td>
+                                <td className="px-4 py-3 font-mono text-xs text-emerald-700 font-semibold">{rma.item.sku}<div className="text-gray-500 font-sans font-normal">{rma.item.name}</div><div className="text-gray-400 font-sans font-normal">{rma.source === 'FACTORYVOICE' ? 'FactoryVoice' : 'Manual'}</div></td>
                                 <td className="px-4 py-3 text-gray-600 italic">{rma.reportedBy.name}</td>
                                 <td className="px-4 py-3 font-semibold">{rma.quantity}</td>
                                 <td className="px-4 py-3 text-gray-700 max-w-xs truncate" title={rma.reason}>{rma.reason}</td>
@@ -962,6 +964,11 @@ export default function ManagerDashboard() {
                                         {inc.item?.name || '—'}
                                       </div>
                                     </>
+                                  ) : inc.incidentType === 'LOCATION' ? (
+                                    <>
+                                      <span className="text-violet-700">{inc.warehouseLocation || 'Unknown warehouse location'}</span>
+                                      <div className="text-gray-500 font-sans font-normal">Warehouse location</div>
+                                    </>
                                   ) : (
                                     <>
                                       <span className="text-slate-700">General warehouse</span>
@@ -991,7 +998,9 @@ export default function ManagerDashboard() {
                                           ? inc.machine?.machineCode || 'Unknown machine'
                                           : inc.incidentType === 'SKU'
                                             ? inc.item?.sku || 'Unknown SKU'
-                                            : 'General warehouse'
+                                            : inc.incidentType === 'LOCATION'
+                                              ? inc.warehouseLocation || 'Unknown warehouse location'
+                                              : 'General warehouse'
                                       }); setIncidentNote('');
                                     }} className="text-emerald-600 hover:text-emerald-800 text-xs font-semibold">Resolve</button>
                                   ) : inc.status === 'AWAITING_VIEWER_CONFIRMATION' ? (

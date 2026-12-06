@@ -6,7 +6,8 @@ import {
   UpdateDateColumn,
   ManyToOne,
   JoinColumn,
-  Check
+  Check,
+  Index
 } from 'typeorm';
 import { Item } from './Item';
 import { User } from './User';
@@ -14,6 +15,7 @@ import { User } from './User';
 @Entity({ name: 'rmas' })
 @Check('"quantity" > 0')
 @Check('"status" IN (\'PENDING_INSPECTION\', \'RESTOCKED\', \'DAMAGED_SCRAPPED\')')
+@Check('CHK_rmas_source', `"source" IN ('MANUAL', 'FACTORYVOICE')`)
 export class RMA {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -31,6 +33,13 @@ export class RMA {
 
   @Column({ type: 'text' })
   reason!: string;
+
+  @Column({ type: 'varchar', default: 'MANUAL' })
+  source!: 'MANUAL' | 'FACTORYVOICE';
+
+  @Index('IDX_rmas_sourceRequestId', { unique: true })
+  @Column({ type: 'varchar', length: 150, nullable: true })
+  sourceRequestId!: string | null;
 
   @Column({ type: 'varchar', default: 'PENDING_INSPECTION' })
   status!: 'PENDING_INSPECTION' | 'RESTOCKED' | 'DAMAGED_SCRAPPED';

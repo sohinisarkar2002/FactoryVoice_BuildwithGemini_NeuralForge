@@ -15,7 +15,7 @@ import { Item } from './Item';
 import { Machine } from './Machine';
 import { User } from './User';
 
-export type IncidentType = 'SKU' | 'MACHINE' | 'OTHER';
+export type IncidentType = 'SKU' | 'MACHINE' | 'LOCATION' | 'OTHER';
 
 export type IncidentStatus =
   | 'PENDING_REVIEW'
@@ -34,15 +34,14 @@ export interface IncidentResolutionEvent {
 
 @Entity({ name: 'incidents' })
 
-// SKU and machine incidents target one registered asset; other incidents target none.
+// Each incident targets one SKU, machine, or warehouse location, or is a general issue.
 @Check(
   'CHK_incidents_target',
   `(
-    ("incidentType" = 'SKU' AND "itemId" IS NOT NULL AND "machineId" IS NULL)
-    OR
-    ("incidentType" = 'MACHINE' AND "machineId" IS NOT NULL AND "itemId" IS NULL)
-    OR
-    ("incidentType" = 'OTHER' AND "itemId" IS NULL AND "machineId" IS NULL)
+    ("incidentType" = 'SKU' AND "itemId" IS NOT NULL AND "machineId" IS NULL AND "warehouseLocation" IS NULL)
+    OR ("incidentType" = 'MACHINE' AND "machineId" IS NOT NULL AND "itemId" IS NULL AND "warehouseLocation" IS NULL)
+    OR ("incidentType" = 'LOCATION' AND "itemId" IS NULL AND "machineId" IS NULL AND NULLIF(BTRIM("warehouseLocation"), '') IS NOT NULL)
+    OR ("incidentType" = 'OTHER' AND "itemId" IS NULL AND "machineId" IS NULL AND "warehouseLocation" IS NULL)
   )`
 )
 
@@ -65,6 +64,9 @@ export class Incident {
   @ManyToOne(() => Machine, { nullable: true })
   @JoinColumn({ name: 'machineId' })
   machine!: Machine | null;
+
+  @Column({ type: 'varchar', length: 150, nullable: true })
+  warehouseLocation!: string | null;
 
   @ManyToOne(() => User)
   @JoinColumn({ name: 'reportedById' })

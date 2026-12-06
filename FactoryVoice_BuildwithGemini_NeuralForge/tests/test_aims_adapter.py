@@ -42,6 +42,8 @@ def adapter():
             }])
         if request.url.path == "/api/orders/incidents" and request.method == "POST":
             return httpx.Response(201, json={"id": f"incident-{len(calls)}", "status": "PENDING_REVIEW"})
+        if request.url.path == "/api/rma" and request.method == "POST":
+            return httpx.Response(201, json={"id": "return-request-1", "status": "PENDING_INSPECTION"})
         return httpx.Response(404, json={"message": "Not found"})
 
     client = httpx.Client(
@@ -164,6 +166,15 @@ def test_duplicate_lookup_is_targeted_and_includes_resolution(adapter):
     assert result["matches"][0]["resolution"] == "Technician assigned"
 
 
+def test_location_duplicate_lookup_filters_by_the_exact_warehouse_location(adapter):
+    location = "Aisle 4, Rack B, Bin 12"
+    adapter.find_open_incidents("LOCATION", location, ["OTHER"], "damaged shelf")
+
+    request = next(call for call in adapter.calls if call.url.path == "/api/orders/incidents/open")
+    assert request.url.params["incidentType"] == "LOCATION"
+    assert request.url.params["warehouseLocation"] == location
+
+
 def test_history_analytics_returns_aggregates_without_reporter_or_description_data():
     now = datetime.now(timezone.utc)
     incidents = [
@@ -230,6 +241,7 @@ def test_history_analytics_returns_aggregates_without_reporter_or_description_da
     [
         ("MACHINE", "M102", "machineId"),
         ("SKU", "SKU-22", "itemId"),
+        ("LOCATION", "Aisle 4, Rack B, Bin 12", "warehouseLocation"),
         ("OTHER", "", None),
     ],
 )
@@ -263,7 +275,48 @@ def test_factoryvoice_creates_each_incident_category_only_through_aims(
     assert body["source"] == "FACTORYVOICE"
     assert body["operatorLanguage"] == "Bengali"
     assert body["sourceRequestId"] == "session-request-123"
-    if expected_target_field:
+    if incident_type in ("MACHINE", "SKU"):
         assert body[expected_target_field] in ("machine-id", "item-id")
+    elif incident_type == "LOCATION":
+        assert body["warehouseLocation"] == identifier
+        assert "machineId" not in body and "itemId" not in body
     else:
         assert "machineId" not in body and "itemId" not in body
+
+
+def test_factoryvoice_return_request_verifies_and_submits_with_retry_key(adapter):
+    assert adapter.lookup_item("SKU-22")["status"] == "VERIFIED"
+    proposal = adapter.prepare_return_request("SKU-22", 2, "Damaged packaging")
+    assert proposal["status"] == "PREPARED"
+
+    result = adapter.create_return_request(
+        proposal["proposal"],
+        "return-session-request-1",
+        proposal["confirmation_token"],
+    )
+    assert result["status"] == "CREATED"
+    assert result["return_request_id"] == "return-request-1"
+    request = next(call for call in reversed(adapter.calls) if call.url.path == "/api/rma")
+    body = json.loads(request.content)
+    assert body == {
+        "itemId": "item-id",
+        "quantity": 2,
+        "reason": "Damaged packaging",
+        "source": "FACTORYVOICE",
+        "sourceRequestId": "return-session-request-1",
+    }
+
+
+def test_factoryvoice_return_request_rejects_changed_proposal(adapter):
+    adapter.lookup_item("SKU-22")
+    proposal = adapter.prepare_return_request("SKU-22", 2, "Damaged packaging")
+    changed = {**proposal["proposal"], "quantity": 3}
+
+    result = adapter.create_return_request(
+        changed,
+        "return-session-request-2",
+        proposal["confirmation_token"],
+    )
+
+    assert result["status"] == "CONFIRMATION_INVALID"
+    assert not any(call.url.path == "/api/rma" for call in adapter.calls)

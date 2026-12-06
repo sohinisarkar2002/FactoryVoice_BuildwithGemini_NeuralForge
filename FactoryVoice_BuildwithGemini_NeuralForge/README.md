@@ -1,15 +1,15 @@
 # FactoryVoice
 
-**Voice-first warehouse incident reporting inside AIMS.** An operator reports a MACHINE, SKU, or OTHER issue in English,
-Hindi, or Bengali. Gemini Live checks relevant open incidents, reads a proposed report back, and sends it to the common
-AIMS incident API only after explicit confirmation.
+**Voice-first warehouse incident reporting and defective-item returns inside AIMS.** An operator can report a MACHINE,
+SKU, warehouse LOCATION, or OTHER issue, or request a return for any verified SKU, in English, Hindi, or Bengali.
+Gemini Live reads the proposal back and submits it only after explicit confirmation.
 
 Built for the *Build with Google Gemini* hackathon (team NeuralForge).
 
 > **AIMS integration mode is available.** With `CMMS_MODE=aims`, FactoryVoice uses the signed-in AIMS operator's JWT
-> and reports MACHINE, SKU, and OTHER incidents through AIMS' authenticated incident API, which persists to the
-> shared AIMS PostgreSQL history. `CMMS_MODE=mock` remains available for the standalone synthetic demo. FactoryVoice
-> reports incidents; it is **not a safety system** and never controls machinery.
+> and reports MACHINE, SKU, LOCATION, and OTHER incidents through AIMS' authenticated incident API, and defective-item
+> returns through AIMS' return-request API. `CMMS_MODE=mock` remains available for the standalone synthetic demo.
+> FactoryVoice reports incidents; it is **not a safety system** and never controls machinery.
 
 ---
 
@@ -70,7 +70,7 @@ only where judgement or approval is needed.
 | Procedure lookup | Gemini Live can search a shared academic playbook and cite sections; the sample is not approved site policy and is not a Gemini Enterprise connection |
 | Noise handling | Browser echo cancellation, noise suppression and auto-gain, a built-in factory-noise generator for testing, repeat-on-doubt behaviour and a text fallback |
 
-In AIMS mode, AIMS's existing incident API and PostgreSQL database are the incident/CMMS system of record. The EDI file drop handles purchase orders, not maintenance work orders. The academic procedure corpus is a local, shared demo resource with no per-user access control; do not add confidential site documents to it.
+In AIMS mode, AIMS's existing incident and return APIs and PostgreSQL database are the system of record. Warehouse location incidents use a free-text aisle/rack/bin target, including locations not registered in AIMS. The EDI file drop handles purchase orders, not maintenance work orders. The academic procedure corpus is a local, shared demo resource with no per-user access control; do not add confidential site documents to it.
 
 ## How a report flows
 
@@ -209,7 +209,9 @@ The AIMS-connected browser app is `gemini-api`. Copy [`gemini-api/.env.example`]
    sends a create request only after a fresh explicit voice confirmation or the on-screen Confirm action.
 
 Manual reports and confirmed voice reports use `/api/orders/incidents`; duplicate checks use the authenticated open
-incident endpoint and include incidents from other reporters. AIMS remains the only incident database.
+incident endpoint and include incidents from other reporters. In the Viewer Returns tab, manual entry and a separate
+FactoryVoice return flow both create manager-inspectable requests through `/api/rma`; the voice flow verifies any exact
+SKU, reads back quantity and reason, and uses an idempotency key. AIMS remains the only incident and return database.
 
 ## Using the dashboard
 
@@ -398,10 +400,12 @@ backend/
 database/
   init_db.py         Schema, synthetic seed data, reset
 tests/               63 pytest tests
-plain-js-python-sdk-demo-app-main/
-  main.py            Application entry point: voice app and dashboard (port 8000)
+gemini-api/
+  main.py            FastAPI entry point, AIMS auth handoff and Gemini Live WebSocket
   gemini_live.py     Gemini Live session handler
-  frontend/          Dashboard (HTML, JS, CSS) and audio handling
+  frontend/          Embedded incident UI, audio capture, image handling and styles
+knowledge/
+  warehouse_operator_incident_playbook.md
 ```
 
 ## Credits

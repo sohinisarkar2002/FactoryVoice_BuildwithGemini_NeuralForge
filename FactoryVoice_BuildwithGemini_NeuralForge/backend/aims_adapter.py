@@ -250,6 +250,87 @@ class AimsAdapter(CmmsAdapter):
         self._verified_items[code.upper()] = item
         return {"status": "VERIFIED", "message": "SKU verified against AIMS.", "item": item}
 
+    def prepare_return_request(self, sku: str, quantity: int, reason: str) -> dict:
+        item = self._verified_items.get(str(sku or "").strip().upper())
+        if not item:
+            return {"status": "NOT_FOUND", "message": "SKU has not been verified against AIMS."}
+        if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1:
+            return {"status": "VALIDATION_ERROR", "message": "Quantity must be a positive whole number."}
+        normalized_reason = " ".join(str(reason or "").split())
+        if not normalized_reason or len(normalized_reason) > 2000:
+            return {"status": "VALIDATION_ERROR", "message": "Return reason must contain 1 to 2000 characters."}
+
+        payload = {
+            "item_id": item["id"],
+            "sku": item["sku"],
+            "item_name": item["name"],
+            "quantity": quantity,
+            "reason": normalized_reason,
+        }
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        confirmation_token = hmac.new(
+            self.confirmation_secret.encode("utf-8"),
+            payload_hash.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        return {
+            "status": "PREPARED",
+            "proposal": payload,
+            "payload_hash": payload_hash,
+            "confirmation_token": confirmation_token,
+        }
+
+    def create_return_request(
+        self,
+        payload: dict,
+        idempotency_key: str,
+        confirmation_token: str | None,
+    ) -> dict:
+        item = self._verified_items.get(str(payload.get("sku") or "").upper())
+        if not item or item.get("id") != payload.get("item_id"):
+            return {"status": "VALIDATION_ERROR", "message": "SKU verification is missing. Nothing was submitted."}
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        expected_token = hmac.new(
+            self.confirmation_secret.encode("utf-8"),
+            payload_hash.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        if not confirmation_token or not hmac.compare_digest(expected_token, confirmation_token):
+            return {
+                "status": "CONFIRMATION_INVALID",
+                "message": "Confirmation did not match the prepared return request. Nothing was submitted.",
+            }
+
+        key = str(idempotency_key or "").strip()
+        if len(key) < 8 or len(key) > 150:
+            return {"status": "VALIDATION_ERROR", "message": "Invalid idempotency key."}
+
+        result = self._request(
+            "POST",
+            "/api/rma",
+            json={
+                "itemId": item["id"],
+                "quantity": payload["quantity"],
+                "reason": payload["reason"],
+                "source": "FACTORYVOICE",
+                "sourceRequestId": key,
+            },
+        )
+        if result["error"]:
+            return {"status": "ERROR", "message": "AIMS did not confirm the return request. " + result["error"]}
+        data = result["data"]
+        request_id = data.get("id")
+        if not request_id:
+            return {"status": "ERROR", "message": "AIMS response did not contain a return request ID. Verify AIMS before retrying."}
+        duplicate = result["http_status"] == 200 or data.get("duplicate") is True
+        return {
+            "status": "ALREADY_PROCESSED" if duplicate else "CREATED",
+            "return_request_id": request_id,
+            "return_request": data,
+        }
+
     # ------------------------------------------------ duplicate check
 
     def find_open_work_orders(
@@ -280,6 +361,10 @@ class AimsAdapter(CmmsAdapter):
             if not item:
                 return {"status": "ERROR", "message": "SKU must be verified against AIMS first."}
             params["itemId"] = item["id"]
+        elif kind == "LOCATION":
+            if not target:
+                return {"status": "ERROR", "message": "Warehouse location is required."}
+            params["warehouseLocation"] = target
         elif kind != "OTHER":
             return {"status": "ERROR", "message": "Unsupported incident category."}
 
@@ -463,6 +548,9 @@ class AimsAdapter(CmmsAdapter):
             item = self._verified_items.get(target_id.upper())
             if not item:
                 return {"status": "NOT_FOUND", "message": "SKU has not been verified against AIMS."}
+        elif incident_type == "LOCATION":
+            if not target_id or len(target_id) > 150:
+                return {"status": "VALIDATION_ERROR", "message": "A warehouse location of 1 to 150 characters is required."}
         elif incident_type != "OTHER":
             return {"status": "VALIDATION_ERROR", "message": "Unsupported incident category."}
 
@@ -506,6 +594,8 @@ class AimsAdapter(CmmsAdapter):
         if item:
             normalized["sku"] = item["sku"]
             normalized["item_id"] = item["id"]
+        if incident_type == "LOCATION":
+            normalized["warehouse_location"] = target_id
 
         canonical = json.dumps(
             normalized,
@@ -571,6 +661,10 @@ class AimsAdapter(CmmsAdapter):
             item = self._verified_items.get(str(payload.get("sku", "")).upper())
             if not item or item.get("id") != payload.get("item_id"):
                 return {"status": "VALIDATION_ERROR", "message": "SKU verification is missing. Nothing was submitted."}
+        elif incident_type == "LOCATION":
+            location = str(payload.get("warehouse_location") or "").strip()
+            if not location or len(location) > 150:
+                return {"status": "VALIDATION_ERROR", "message": "Warehouse location is missing. Nothing was submitted."}
         elif incident_type != "OTHER":
             return {"status": "VALIDATION_ERROR", "message": "Unsupported incident category."}
 
@@ -631,6 +725,8 @@ class AimsAdapter(CmmsAdapter):
             body["machineId"] = machine["id"]
         if item:
             body["itemId"] = item["id"]
+        if incident_type == "LOCATION":
+            body["warehouseLocation"] = payload["warehouse_location"]
 
         result = self._request(
             "POST",

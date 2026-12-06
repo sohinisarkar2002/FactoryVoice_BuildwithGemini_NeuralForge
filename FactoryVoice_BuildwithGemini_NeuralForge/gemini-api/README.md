@@ -1,87 +1,32 @@
-# Gemini Live API - Python SDK & Vanilla JS
+# FactoryVoice browser app
 
-A demonstration of the Gemini Live API using the [Google Gen AI Python SDK](https://github.com/googleapis/python-genai) for the backend and vanilla JavaScript for the frontend. This example shows how to build a real-time multimodal application with a robust Python backend handling the API connection.
+This FastAPI app serves the FactoryVoice browser UI and streams audio to Gemini Live. In the normal `CMMS_MODE=aims`
+configuration, it is embedded in the signed-in AIMS Viewer Dashboard. Confirmed incident reports go through the AIMS
+API and are stored in the shared AIMS incident history.
 
-## Quick Start
+## Run locally
 
-### 1. Backend Setup
+Install dependencies from this directory, authenticate to Google Cloud, and configure the required values in
+`.env` using `.env.example` as a reference:
 
-Install Python dependencies and start the FastAPI server:
-
-```bash
-# Install dependencies
+```powershell
 pip install -r requirements.txt
-
-# Authenticate with Google Cloud
 gcloud auth application-default login
-
-# Start the server
 python main.py
 ```
 
-### 2. Frontend
+Start the AIMS API and client separately, set `VITE_FACTORYVOICE_URL` in the AIMS client, then launch FactoryVoice
+from **AIMS Viewer → Incident Reports**. Directly opening `http://localhost:8000` in AIMS mode has no authenticated
+Viewer session and cannot create incidents.
 
-Open your browser and navigate to:
+The embedded app receives the AIMS JWT through origin-checked `postMessage`, keeps it in memory, and sends it only in
+the initial WebSocket authentication message. The operator chooses English, Hindi, or Bengali before connecting.
 
-[http://localhost:8000](http://localhost:8000)
+## Modes
 
-## Features
+- `CMMS_MODE=aims` (default): requires `AIMS_BASE_URL` and `FACTORYVOICE_CONFIRMATION_SECRET`; saves confirmed
+  reports through AIMS.
+- `CMMS_MODE=mock`: optional standalone demonstration with synthetic data. It does not write to AIMS.
 
-- **Google Gen AI SDK**: Uses the official Python SDK (`google-genai`) for simplified API interaction.
-- **FastAPI Backend**: Robust, async-ready web server handling WebSocket connections.
-- **Real-time Streaming**: Bi-directional audio and video streaming.
-- **Tool Use**: Demonstrates how to register and handle server-side tools.
-- **Vanilla JS Frontend**: Lightweight frontend with no build steps or framework dependencies.
-
-## Project Structure
-
-```
-/
-├── main.py             # FastAPI server & WebSocket endpoint
-├── gemini_live.py      # Gemini Live API wrapper using Gen AI SDK
-├── requirements.txt    # Python dependencies
-└── frontend/
-    ├── index.html      # User Interface
-    ├── main.js         # Application logic
-    ├── gemini-client.js # WebSocket client for backend communication
-    ├── media-handler.js # Audio/Video capture and playback
-    └── pcm-processor.js # AudioWorklet for PCM processing
-```
-
-## Configuration
-
-You can configure the application by setting environment variables or by directly editing the defaults in `main.py`.
-
-**Important:** You must update the `PROJECT_ID` to match your Google Cloud project.
-
-1.  Open `main.py`.
-2.  Locate the `PROJECT_ID` variable near the top of the file.
-3.  Replace `"your-project-id-here"` with your actual project ID.
-
-```python
-# Configuration
-PROJECT_ID = os.getenv("PROJECT_ID", "your-project-id-here")
-```
-
-Alternatively, you can set the `PROJECT_ID` environment variable before running the server.
-
-## Core Components
-
-### Backend (`gemini_live.py`)
-
-The `GeminiLive` class wraps the `genai.Client` to manage the session:
-
-```python
-# Connects using the SDK
-async with self.client.aio.live.connect(model=self.model, config=config) as session:
-    # Manages input/output queues
-    await asyncio.gather(
-        send_audio(),
-        send_video(),
-        receive_responses()
-    )
-```
-
-### Frontend (`gemini-client.js`)
-
-The frontend communicates with the FastAPI backend via WebSockets, sending base64-encoded media chunks and receiving audio responses.
+See the project [README](../README.md) for all settings, integration steps, testing, and deployment guidance. Never
+commit `.env`, AIMS tokens, or confirmation secrets.

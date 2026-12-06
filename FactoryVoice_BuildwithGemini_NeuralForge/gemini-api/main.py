@@ -27,10 +27,12 @@ from backend.security import (  # noqa: E402
     is_allowed_factoryvoice_origin,
 )
 from backend.prompt import SYSTEM_PROMPT  # noqa: E402
-from backend.prompt_aims import AIMS_SYSTEM_PROMPT  # noqa: E402
+from backend.prompt_aims import AIMS_RETURN_SYSTEM_PROMPT, AIMS_SYSTEM_PROMPT  # noqa: E402
 from backend.workflow import (  # noqa: E402
     AimsWorkflowSession,
+    AimsReturnWorkflowSession,
     WorkflowSession,
+    aims_return_tool_declarations,
     aims_tool_declarations,
     tool_declarations,
 )
@@ -149,11 +151,13 @@ async def websocket_endpoint(websocket: WebSocket):
             return
         token = auth_message.get("token") if isinstance(auth_message, dict) and auth_message.get("type") == "auth" else None
         language = auth_message.get("language") if isinstance(auth_message, dict) else None
+        workflow_mode = auth_message.get("flow", "incident") if isinstance(auth_message, dict) else None
         if (
             not isinstance(token, str)
             or not token.strip()
             or len(token) > 8192
             or language not in ("English", "Hindi", "Bengali")
+            or workflow_mode not in ("incident", "return")
         ):
             await websocket.close(code=1008, reason="AIMS authentication is required.")
             return
@@ -174,10 +178,15 @@ async def websocket_endpoint(websocket: WebSocket):
             await websocket.send_json({"type": "error", "error": "AIMS authentication failed. Sign in again."})
             await websocket.close(code=1008, reason="AIMS authentication failed.")
             return
-        workflow = AimsWorkflowSession(adapter)
+        workflow = (
+            AimsReturnWorkflowSession(adapter)
+            if workflow_mode == "return"
+            else AimsWorkflowSession(adapter)
+        )
         workflow.language = language
         include_undo = False
-        system_instruction = AIMS_SYSTEM_PROMPT
+        system_instruction = AIMS_RETURN_SYSTEM_PROMPT if workflow_mode == "return" else AIMS_SYSTEM_PROMPT
+        aims_tools = aims_return_tool_declarations() if workflow_mode == "return" else aims_tool_declarations()
         await websocket.send_json({"type": "auth_ok"})
     else:
         workflow = None
@@ -227,7 +236,7 @@ async def websocket_endpoint(websocket: WebSocket):
         # tool_mapping=workflow.tool_mapping(),
         # system_instruction=SYSTEM_PROMPT,
         tools=[{"function_declarations": (
-            aims_tool_declarations()
+            aims_tools
             if CMMS_MODE == "aims"
             else tool_declarations(include_undo=include_undo)
         )}],
