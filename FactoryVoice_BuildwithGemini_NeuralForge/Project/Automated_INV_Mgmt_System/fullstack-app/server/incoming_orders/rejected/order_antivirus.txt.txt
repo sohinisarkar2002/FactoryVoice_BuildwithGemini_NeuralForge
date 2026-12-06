@@ -1,6 +1,0 @@
-CLIENT: Enterprise Tech Corp
-SKU: SFW-AV-2026
-NAME: Enterprise Antivirus License (1 Year)
-CATEGORY: Software
-STOCK: 5
-PRIORITY: High

@@ -1,0 +1,340 @@
+"""Workflow gateway: the safety rules must hold even if the model misbehaves."""
+
+import pytest
+
+from FactoryVoice_BuildwithGemini_NeuralForge.backend.workflow import (
+    AimsWorkflowSession,
+    WorkflowSession,
+    aims_tool_declarations,
+    classify_confirmation,
+    tool_declarations,
+)
+
+
+@pytest.fixture()
+def wf(adapter):
+    return WorkflowSession(adapter)
+
+
+def run_to_proposal(wf, machine="M-12", cats=("OVERHEATING", "ABNORMAL_NOISE"), desc="overheating with unusual noise",
+                    **kw):
+    assert wf.lookup_machine(machine)["status"] == "VERIFIED"
+    wf.check_open_work_orders(machine, list(cats), desc)
+    return wf.propose_work_order(machine, desc, list(cats), "RUNNING", **kw)
+
+
+def operator_says(wf, text):
+    wf.note_model_activity()
+    wf.note_user_text(text)
+    wf.note_turn_boundary()
+
+
+# ---------------------------------------------------------- ordering gates
+def test_cannot_propose_for_unverified_machine(wf):
+    r = wf.propose_work_order("M-12", "overheating")
+    assert r["status"] == "BLOCKED"
+
+
+def test_model_cannot_self_certify_an_unknown_id(wf):
+    assert wf.lookup_machine("M-99")["status"] == "NOT_FOUND"
+    assert wf.propose_work_order("M-99", "overheating badly")["status"] == "BLOCKED"
+
+
+def test_duplicate_check_is_mandatory_before_proposal(wf):
+    wf.lookup_machine("M-12")
+    assert wf.propose_work_order("M-12", "overheating badly")["status"] == "BLOCKED"
+
+
+def test_duplicate_blocks_proposal_until_operator_says_distinct(wf):
+    wf.lookup_machine("M-101")
+    res = wf.check_open_work_orders("M-101", ["OVERHEATING"], "very hot")
+    assert res["status"] == "MATCHES_FOUND"
+    assert wf.propose_work_order("M-101", "conveyor very hot", ["OVERHEATING"])["status"] == "BLOCKED"
+    ok = wf.propose_work_order("M-101", "different: gearbox oil seeping", ["LEAK"], distinct_from_existing=True)
+    assert ok["status"] == "PROPOSED"
+
+
+# ------------------------------------------------------- confirmation gate
+def test_model_cannot_confirm_in_same_turn_as_readback(wf):
+    prop = run_to_proposal(wf)
+    r = wf.confirm_and_create_work_order(prop["proposal_id"], "yes")
+    assert r["status"] == "BLOCKED"
+    assert len(wf.adapter.cmms.list_work_orders()) == 3
+
+
+def test_aims_history_summary_tool_uses_read_only_aggregate_adapter(adapter, monkeypatch):
+    expected = {"status": "OK", "total_incidents": 3}
+    calls = []
+
+    def summarize():
+        calls.append(True)
+        return expected
+
+    monkeypatch.setattr(adapter, "get_incident_analytics", summarize, raising=False)
+    workflow = AimsWorkflowSession(adapter)
+
+    assert any(
+        declaration["name"] == "summarize_incident_history"
+        for declaration in aims_tool_declarations()
+    )
+    assert workflow.tool_mapping()["summarize_incident_history"]() == expected
+    assert calls == [True]
+
+
+def test_aims_procedure_search_is_exposed_as_read_only_tool(adapter, monkeypatch):
+    expected = {"status": "OK", "read_only": True, "results": []}
+    workflow = AimsWorkflowSession(adapter)
+    calls = []
+
+    def search(query):
+        calls.append(query)
+        return expected
+
+    monkeypatch.setattr(workflow.knowledge_base, "search", search)
+    tool_names = {declaration["name"] for declaration in aims_tool_declarations()}
+
+    assert "search_site_procedure" in tool_names
+    assert tool_names == set(workflow.tool_mapping())
+    assert workflow.tool_mapping()["search_site_procedure"](query="incident review") == expected
+    assert calls == ["incident review"]
+
+
+def test_noise_or_silence_is_not_confirmation(wf):
+    prop = run_to_proposal(wf)
+    operator_says(wf, "hmm uh the machine is loud")
+    assert wf.confirm_and_create_work_order(prop["proposal_id"])["status"] == "NEEDS_CLEAR_CONFIRMATION"
+
+
+@pytest.mark.parametrize("reply", ["No, it's M-13", "nahi nahi ruko", "না ভুল হয়েছে", "नहीं गलत है", "wait, make it stopped"])
+def test_decline_or_correction_never_creates(wf, reply):
+    prop = run_to_proposal(wf)
+    operator_says(wf, reply)
+    assert wf.confirm_and_create_work_order(prop["proposal_id"])["status"] == "NOT_CONFIRMED"
+    assert len(wf.adapter.cmms.list_work_orders()) == 3
+
+
+@pytest.mark.parametrize("reply", ["Yes please", "haan kar do", "হ্যাঁ ঠিক আছে", "हाँ सही है", "ji theek hai"])
+def test_clear_confirmation_in_any_language_creates(wf, reply):
+    prop = run_to_proposal(wf)
+    operator_says(wf, reply)
+    r = wf.confirm_and_create_work_order(prop["proposal_id"], reply)
+    assert r["status"] == "CREATED" and r["work_order_id"].startswith("WO-")
+
+
+def test_correction_replaces_proposal_and_old_one_cannot_be_confirmed(wf):
+    first = run_to_proposal(wf)
+    operator_says(wf, "no wait it is actually stopped")
+    second = wf.propose_work_order("M-12", "overheating, machine stopped", ["OVERHEATING"], "STOPPED")
+    assert second["proposal_id"] != first["proposal_id"]
+    operator_says(wf, "yes")
+    assert wf.confirm_and_create_work_order(first["proposal_id"])["status"] == "BLOCKED"
+    assert wf.confirm_and_create_work_order(second["proposal_id"])["status"] == "CREATED"
+
+
+def test_repeated_confirm_call_is_idempotent(wf):
+    prop = run_to_proposal(wf)
+    operator_says(wf, "yes")
+    a = wf.confirm_and_create_work_order(prop["proposal_id"])
+    b = wf.confirm_and_create_work_order(prop["proposal_id"])
+    assert a["work_order_id"] == b["work_order_id"]
+    assert len(wf.adapter.cmms.list_work_orders()) == 4
+
+
+def test_ui_confirm_button_works_and_ui_reject_discards(wf):
+    prop = run_to_proposal(wf)
+    assert wf.ui_confirm()["status"] == "CREATED"
+    wf2 = WorkflowSession(wf.adapter)
+    run_to_proposal(wf2, machine="M-103", cats=("LEAK",), desc="oil leak at packaging unit")
+    assert wf2.ui_reject()["status"] == "REJECTED" and wf2.proposal is None
+
+
+# -------------------------------------------------- humans, undo, status
+def test_urgent_goes_to_human_approval_state(wf):
+    prop = run_to_proposal(wf, cats=("SMOKE_OR_BURNING",), desc="smoke from the motor", safety_concern=True)
+    assert prop["approval_required"] is True
+    operator_says(wf, "yes")
+    r = wf.confirm_and_create_work_order(prop["proposal_id"])
+    assert r["work_order"]["state"] == "PENDING_APPROVAL" and wf.state == "PENDING_APPROVAL"
+
+
+def test_undo_cancels_created_ticket(wf):
+    prop = run_to_proposal(wf)
+    operator_says(wf, "yes")
+    ref = wf.confirm_and_create_work_order(prop["proposal_id"])["work_order_id"]
+    assert wf.undo_last_work_order("mistake")["work_order"]["state"] == "CANCELLED"
+    assert wf.get_work_order_status(ref)["work_order"]["state"] == "CANCELLED"
+    assert WorkflowSession(wf.adapter).undo_last_work_order()["status"] == "NOTHING_TO_UNDO"
+
+
+def test_handoff_is_logged(wf):
+    r = wf.request_human_handoff("could not hear machine id twice", "unclear audio", "NORMAL")
+    assert r["status"] == "HANDOFF_REQUESTED" and wf.handoffs
+    assert any(e["event_type"] == "HUMAN_HANDOFF" for e in wf.adapter.cmms.list_audit_events())
+
+
+def test_cmms_down_never_reports_success(wf):
+    class Down:
+        def __getattr__(self, name):
+            return lambda *a, **k: {"status": "ERROR", "message": "CMMS unavailable"}
+
+    w = WorkflowSession(Down())
+    assert w.lookup_machine("M-12")["status"] == "ERROR"
+    assert w.propose_work_order("M-12", "overheating")["status"] == "BLOCKED"
+
+
+# ----------------------------------------------------------- misc
+def test_classifier_edge_cases():
+    assert classify_confirmation("") == "UNCLEAR"
+    assert classify_confirmation("yes but no") == "NO"  # hesitation fails safe
+    assert classify_confirmation("know") == "UNCLEAR"  # 'no' inside another word must not match
+    assert classify_confirmation("ok") == "UNCLEAR" or classify_confirmation("ok ") == "YES"
+
+
+def test_tool_declarations_match_mapping(wf):
+    names = {d["name"] for d in tool_declarations()}
+    assert names == set(wf.tool_mapping())
+
+
+def test_snapshot_is_json_serialisable(wf):
+    import json
+    run_to_proposal(wf)
+    json.dumps(wf.snapshot())
+
+
+class FakeAimsAdapter:
+    def __init__(self, duplicate=False):
+        self.duplicate = duplicate
+        self.created = []
+
+    def lookup_machine(self, code):
+        return {
+            "status": "VERIFIED",
+            "machine": {
+                "id": "machine-id",
+                "machine_id": code,
+                "machine_name": "Conveyor",
+                "location": "Aisle 2",
+            },
+        }
+
+    def lookup_item(self, sku):
+        return {
+            "status": "VERIFIED",
+            "item": {"id": "item-id", "sku": sku, "name": "Packing tape"},
+        }
+
+    def find_open_incidents(self, incident_type, target_id, categories, symptoms):
+        if self.duplicate:
+            return {
+                "status": "MATCHES_FOUND",
+                "matches": [{
+                    "work_order_id": "existing-incident",
+                    "description": symptoms,
+                    "state": "IN_PROGRESS",
+                    "resolution": None,
+                }],
+                "other_open": [],
+            }
+        return {"status": "NO_MATCH", "matches": [], "other_open": []}
+
+    def prepare_work_order(self, payload):
+        return {
+            "status": "PREPARED",
+            "proposal": payload,
+            "payload_hash": "payload-hash",
+            "confirmation_token": "signed-proposal",
+            "priority": "NORMAL",
+            "priority_reasons": [],
+            "approval_required": False,
+            "approval_reason": None,
+        }
+
+    def create_work_order(self, payload, idempotency_key, confirmation_token, actor, language):
+        self.created.append(payload)
+        return {
+            "status": "CREATED",
+            "work_order_id": "aims-incident-id",
+            "work_order": {"work_order_id": "aims-incident-id", "state": "PENDING_REVIEW"},
+        }
+
+    def record_event(self, *_args, **_kwargs):
+        return {"status": "OK"}
+
+    def get_work_order(self, ref):
+        return {"status": "OK", "work_order": {"work_order_id": ref, "state": "IN_PROGRESS"}}
+
+
+@pytest.mark.parametrize(
+    ("incident_type", "identifier"),
+    [("MACHINE", "M102"), ("SKU", "SKU-22"), ("OTHER", "")],
+)
+def test_aims_categories_wait_for_explicit_confirmation(incident_type, identifier):
+    adapter = FakeAimsAdapter()
+    workflow = AimsWorkflowSession(adapter)
+    workflow.language = "Bengali"
+    assert workflow.lookup_incident_target(incident_type, identifier)["status"] == "VERIFIED"
+    assert workflow.check_open_incidents(incident_type, identifier, ["OTHER"], "issue details")["status"] == "NO_MATCH"
+
+    proposal = workflow.propose_incident(
+        incident_type, identifier, "issue details", ["OTHER"], language="Bengali"
+    )
+    assert proposal["status"] == "PROPOSED"
+    assert adapter.created == []
+
+    workflow.note_assistant_turn_complete()
+    operator_says(workflow, "হ্যাঁ ঠিক আছে")
+    result = workflow.confirm_and_create_work_order(proposal["proposal_id"], "হ্যাঁ ঠিক আছে")
+    assert result["status"] == "CREATED"
+    assert len(adapter.created) == 1
+    assert adapter.created[0]["incident_type"] == incident_type
+
+
+def test_aims_duplicate_requires_operator_to_request_new_incident():
+    workflow = AimsWorkflowSession(FakeAimsAdapter(duplicate=True))
+    workflow.lookup_incident_target("OTHER")
+    matches = workflow.check_open_incidents("OTHER", symptoms="forklift hydraulic leak")
+    assert matches["status"] == "MATCHES_FOUND"
+    assert workflow.propose_incident("OTHER", description="forklift hydraulic leak")["status"] == "BLOCKED"
+    assert workflow.propose_incident(
+        "OTHER", description="forklift hydraulic leak", new_incident_required=True
+    )["status"] == "BLOCKED"
+    assert workflow.adapter.created == []
+
+    operator_says(workflow, "Yes, file a new incident")
+    proposal = workflow.propose_incident(
+        "OTHER",
+        description="forklift hydraulic leak",
+        new_incident_required=True,
+    )
+    assert proposal["status"] == "PROPOSED"
+    assert workflow.adapter.created == []
+
+
+def test_aims_declined_confirmation_never_creates():
+    adapter = FakeAimsAdapter()
+    workflow = AimsWorkflowSession(adapter)
+    workflow.lookup_incident_target("OTHER")
+    workflow.check_open_incidents("OTHER", symptoms="floor obstruction")
+    proposal = workflow.propose_incident("OTHER", description="floor obstruction")
+    workflow.note_assistant_turn_complete()
+    operator_says(workflow, "No, wait")
+    assert workflow.confirm_and_create_work_order(proposal["proposal_id"])["status"] == "NOT_CONFIRMED"
+    assert adapter.created == []
+
+
+def test_aims_confirmation_is_blocked_until_readback_finishes():
+    adapter = FakeAimsAdapter()
+    workflow = AimsWorkflowSession(adapter)
+    workflow.lookup_incident_target("OTHER")
+    workflow.check_open_incidents("OTHER", symptoms="floor obstruction")
+    proposal = workflow.propose_incident("OTHER", description="floor obstruction")
+
+    operator_says(workflow, "Yes")
+    assert workflow.confirm_and_create_work_order(proposal["proposal_id"])["status"] == "BLOCKED"
+    assert workflow.ui_confirm()["status"] == "BLOCKED"
+    assert adapter.created == []
+
+    workflow.note_assistant_turn_complete()
+    assert workflow.confirm_and_create_work_order(proposal["proposal_id"])["status"] == "BLOCKED"
+    operator_says(workflow, "Yes")
+    assert workflow.confirm_and_create_work_order(proposal["proposal_id"])["status"] == "CREATED"
