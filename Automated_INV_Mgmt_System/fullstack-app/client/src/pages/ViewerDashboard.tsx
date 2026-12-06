@@ -249,7 +249,14 @@ const [incidentReportingMode, setIncidentReportingMode] =
         source: incident.source ?? 'MANUAL',
         timestamp: new Date(incident.createdAt).toLocaleString(),
         reportedById: incident.reportedBy?.id,
-        canReviewResolution: incident.canReviewResolution,
+        // Derive the action visibility from the reporter identity in this
+        // response. The API also returns canReviewResolution, but an older API
+        // revision may omit or stale that presentation hint. The review PATCH
+        // still enforces the original-reporter check server-side.
+        canReviewResolution:
+          incident.status === 'AWAITING_VIEWER_CONFIRMATION'
+          && Boolean(user?.id)
+          && incident.reportedBy?.id === user.id,
         resolutionNote: incident.resolutionNote,
         resolutionFeedback: incident.resolutionFeedback
       })));
