@@ -119,7 +119,7 @@ The repository implements the end-to-end prototype, but deployment readiness dep
 
 - Automated tests cover Python workflow and adapter behavior; Gemini Live audio quality and recognition accuracy need separate live evaluation.
 - Team-reported manual voice testing is not a repeatable benchmark with published per-language, noise, or end-to-end latency results.
-- AIMS browser and Cloud SQL behavior must be verified in the target deployment.
+- The project team reports that the AIMS browser, API, Cloud SQL, and FactoryVoice services are deployed and working. Repeatable end-to-end test evidence is not included here.
 - The mock CMMS is synthetic and unauthenticated. It is only for local demos.
 - Session workflow state is held in memory; a disconnected session cannot resume a pending proposal.
 - The included procedure playbook is a sample, not approved site policy. Do not add confidential site documents without an access-control and data-handling review.

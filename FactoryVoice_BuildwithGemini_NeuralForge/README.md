@@ -48,8 +48,9 @@ Turning that into a maintenance ticket is slow and error-prone:
 - Reports arrive in the operator's own language, mixed with English technical terms, over machine noise.
 - Retries and double submissions create extra tickets, and nobody can tell afterwards who approved what.
 
-FactoryVoice takes the spoken report and carries it through to a committed, auditable work order, with a human involved
-only where judgement or approval is needed.
+FactoryVoice takes a spoken report through validation, read-back, and a confirmed backend action, with a human involved
+where judgement or approval is needed. In mock mode that action is a synthetic CMMS work order; in AIMS mode it is an
+incident report or defective-item return submitted through AIMS APIs.
 
 ## What it does
 
@@ -58,12 +59,12 @@ only where judgement or approval is needed.
 | Real-time voice in and out | Gemini Live API native audio, streamed over a WebSocket |
 | Interruptions and corrections | The operator can barge in or correct themselves. The proposal is rebuilt from the latest version |
 | Bengali, Hindi, English, code-switched speech | Native-audio model plus a prompt tuned for Hinglish and Banglish |
-| Tool and API calling | Declared tools call a CMMS REST API through an adapter |
-| Multi-step orchestration | verify, check duplicates, propose, read back, confirm, create, approve, undo |
+| Tool and API calling | Declared tools call either the mock CMMS adapter or the authenticated AIMS adapter, depending on mode |
+| Multi-step orchestration | Verify, check duplicates, propose, read back, confirm, submit, and route eligible human review |
 | Exception handling | Unknown ID, unclear audio, duplicate ticket, decommissioned machine, CMMS outage, declined or corrected proposal |
-| Human in the loop | Supervisor approval for URGENT tickets and CRITICAL machines. A handoff tool for everything else. The agent can never approve |
+| Human in the loop | Mock mode can require supervisor approval for urgent work. In AIMS incident mode, a manager records resolution and the original reporter confirms or reopens it. The agent cannot approve its own action |
 | Transaction safety | Spoken read-back, signed confirmation token, idempotency key, atomic transaction, undo |
-| Workflow visibility | Dashboard with state stepper, action timeline, per-tool and end-to-end latency, live CMMS view, audit trail |
+| Workflow visibility | Dashboard with state stepper, action timeline, per-tool and approximate end-to-end latency, audit trail, and a synthetic CMMS view in mock mode |
 | Resume after a pause | Say "Hello" while the microphone and live connection remain active; Gemini continues with the current context and does not send unsolicited reminders |
 | Photo assistance | Operator-attached JPEGs are sent to Gemini for visible-detail analysis only; photos are not saved to AIMS |
 | Incident classification and summary | The dashboard shows pending and submitted incident fields plus the deterministic `aiSummary` preview sent to AIMS |
@@ -72,6 +73,8 @@ only where judgement or approval is needed.
 | Noise handling | Browser echo cancellation, noise suppression and auto-gain, a built-in factory-noise generator for testing, repeat-on-doubt behaviour and a text fallback |
 
 In AIMS mode, AIMS's existing incident and return APIs and PostgreSQL database are the system of record. Warehouse location incidents use a free-text aisle/rack/bin target, including locations not registered in AIMS. The EDI file drop handles purchase orders, not maintenance work orders. The academic procedure corpus is a local, shared demo resource with no per-user access control; do not add confidential site documents to it.
+
+The submitted idea focused on factory maintenance work orders against synthetic CMMS records. The deployed prototype carries that voice-to-confirmed-action workflow into AIMS, where the supported writes are incidents and defective-item returns. The mock work-order demo remains available as a separate mode; the project does not claim a live SAP PM or IBM Maximo connector.
 
 ## Alignment with the problem statement and challenge
 
@@ -91,8 +94,8 @@ In AIMS mode, AIMS's existing incident and return APIs and PostgreSQL database a
 - **Core prototype:** The voice-to-confirmed-action workflow, mock CMMS, authenticated AIMS adapter, exception paths, and human approval/handoff flows are implemented.
 - **Automated validation:** The latest full suite completed with 105 passing tests. This validates workflow and adapter behavior, not live model accuracy.
 - **Manual voice validation:** The team reports testing multilingual/code-switched input, unclear/noisy input, and spoken corrections or interruptions. A repeatable test log and quantitative results are not included in this repository.
-- **AIMS dashboard:** Proposal classification/summary and read-only incident-history analytics are visible in the signed-in AIMS incident workflow. A live AIMS browser session was not validated as part of this test run.
-- **Business case and production readiness:** ROI/unit economics, objective acoustic/latency benchmarks, production deployment, and environment-specific Cloud SQL behavior remain to be evidenced or verified.
+- **AIMS dashboard and deployment:** The project team reports that the AIMS web client, API, Cloud SQL database, and FactoryVoice service are deployed on Cloud Run and the integrated prototype is working. This repository does not include a reproducible end-to-end browser test report.
+- **Business case and field evidence:** ROI/unit economics and objective language, acoustic, and end-to-end latency benchmarks remain to be measured and published.
 
 ## How a report flows
 
@@ -362,15 +365,15 @@ What exists today:
 - Confirmation tokens are HMAC-signed over the exact payload.
 - Audio is streamed to Gemini and not stored by FactoryVoice. Full transcripts live in memory for the session only. Audit rows keep
   short snippets, up to 200 characters, of what the operator said when confirming or declining.
-- Mock-mode seed data is synthetic and flagged as such in the UI. AIMS mode reads and writes authenticated AIMS records.
+- Mock-mode seed data is synthetic and flagged as such in the UI. Mock endpoints are intended only for local demonstrations.
+- AIMS mode receives the signed-in Viewer's JWT through an origin-checked handoff; AIMS API routes enforce JWT and role checks for protected operations.
+- The deployed browser-facing Cloud Run services accept public HTTP requests. Application authentication and authorization remain essential; CORS is not an access-control boundary.
 
-What a real deployment would need that is **not** in this prototype:
+Before use with real operations, the deployment still needs:
 
-- Authentication and role-based access for operators and supervisors. The prototype has none, and the supervisor
-  Approve and Reject buttons are open to anyone who can open the dashboard.
-- Authenticated, access-controlled CMMS APIs. Today CORS allows any origin and `/admin/reset` is open.
+- A security review of every public route and its application-level authorization, plus confirmation that the mock API and its reset/approval controls are not exposed.
 - A data-retention and consent policy for voice data, and a review of whether audit snippets are acceptable.
-- Rate limiting, TLS, and secret management for the signing key and Google Cloud credentials.
+- Operational monitoring, quota controls, and an approved data-retention policy for voice and audit data.
 
 ## Measuring value
 
@@ -391,7 +394,7 @@ When reporting ROI, show the assumptions and the baseline measurement next to ev
 
 ## Known limitations
 
-- Mock mode uses synthetic SQLite data. AIMS mode uses the authenticated AIMS API and does not write mock incidents; production Cloud SQL behavior still requires environment-specific verification.
+- Mock mode uses synthetic SQLite data. AIMS mode uses authenticated AIMS APIs and writes incidents/returns to the AIMS system of record. The project team reports the Cloud Run/Cloud SQL deployment is working; production load, backup/restore, and recovery behavior still need separate validation.
 - Live voice behavior depends on the model. The project team has manually tested live voice flows, but does not yet
   publish a repeatable benchmark for language accuracy, interruption handling, field noise, or end-to-end latency.
   Noise reduction is partial, so the agent asks for repetition and offers a text fallback.
