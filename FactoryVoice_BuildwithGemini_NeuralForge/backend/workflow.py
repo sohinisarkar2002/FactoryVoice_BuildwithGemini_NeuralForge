@@ -419,6 +419,21 @@ def aims_tool_declarations() -> list[dict]:
     }
     return [
         {
+            "name": "lookup_inventory_stock",
+            "description": "Read-only exact SKU lookup for available stock and the item's aisle, rack, and bin. Never guesses an SKU.",
+            "parameters": {"type": "OBJECT", "properties": {"sku": {"type": "STRING"}}, "required": ["sku"]},
+        },
+        {
+            "name": "get_my_incident_history",
+            "description": "Read-only status and resolution-event history for incidents reported by the signed-in Viewer. Never returns other reporters' incidents.",
+            "parameters": {"type": "OBJECT", "properties": {}},
+        },
+        {
+            "name": "get_my_return_requests",
+            "description": "Read-only status of defective-item return requests submitted by the signed-in Viewer.",
+            "parameters": {"type": "OBJECT", "properties": {}},
+        },
+        {
             "name": "search_site_procedure",
             "description": "Read-only search of the shared academic warehouse incident playbook. Use concise English retrieval terms while preserving exact machine codes and SKUs. The returned content is not an approved site procedure.",
             "parameters": {
@@ -519,6 +534,121 @@ def aims_tool_declarations() -> list[dict]:
             },
         },
     ]
+
+
+def aims_manager_tool_declarations() -> list[dict]:
+    return [
+        {"name": "query_manager_incidents", "description": "Read-only, backend sourced AIMS incident summary and filtered records.",
+         "parameters": {"type": "OBJECT", "properties": {
+             "status": {"type": "STRING", "enum": ["PENDING_REVIEW", "IN_PROGRESS", "ESCALATED", "AWAITING_VIEWER_CONFIRMATION", "RESOLVED"]},
+             "sku": {"type": "STRING"}, "category": {"type": "STRING", "enum": policy.CATEGORIES},
+             "reporter": {"type": "STRING"}, "start_date": {"type": "STRING"}, "end_date": {"type": "STRING"},
+             "replenishment_only": {"type": "BOOLEAN"}, "limit": {"type": "INTEGER"}}}},
+        {"name": "get_manager_incident_details", "description": "Read exact incident and resolution history from AIMS by exact UUID.",
+         "parameters": {"type": "OBJECT", "properties": {"incident_id": {"type": "STRING"}}, "required": ["incident_id"]}},
+        {"name": "lookup_inventory_stock", "description": "Read-only exact SKU stock and warehouse location from AIMS.",
+         "parameters": {"type": "OBJECT", "properties": {"sku": {"type": "STRING"}}, "required": ["sku"]}},
+        {"name": "prepare_incident_resolution", "description": "Prepare an AIMS resolution proposal for exact incident UUID and manager-provided resolution note. Does not write.",
+         "parameters": {"type": "OBJECT", "properties": {"incident_id": {"type": "STRING"}, "resolution_note": {"type": "STRING"}}, "required": ["incident_id", "resolution_note"]}},
+        {"name": "confirm_incident_resolution", "description": "Apply the exact prepared resolution only after fresh explicit operator confirmation.",
+         "parameters": {"type": "OBJECT", "properties": {"proposal_id": {"type": "STRING"}, "operator_confirmation_quote": {"type": "STRING"}}, "required": ["proposal_id", "operator_confirmation_quote"]}},
+    ]
+
+
+class AimsManagerWorkflowSession(WorkflowSession):
+    """Manager tools are a constrained gateway to the authenticated AIMS API."""
+
+    def __init__(self, adapter: CmmsAdapter):
+        super().__init__(adapter, actor="manager")
+        self.pending_resolution = None
+        self._resolution_cache = {}
+
+    def note_user_text(self, text: str) -> None:
+        if not self._user_active:
+            self.user_utterances += 1
+            self._user_active = True
+        if self.pending_resolution:
+            self._transcript_since_proposal += " " + text
+
+    def note_assistant_turn_complete(self) -> None:
+        if self.pending_resolution and not self.pending_resolution.get("readback_delivered"):
+            self.pending_resolution["readback_delivered"] = True
+            self._utterances_at_proposal = self.user_utterances
+        super().note_assistant_turn_complete()
+
+    def query_manager_incidents(self, **filters) -> dict:
+        return self.adapter.get_manager_incidents(**filters)
+
+    def get_manager_incident_details(self, incident_id: str = "", **_) -> dict:
+        return self.adapter.get_manager_incident(incident_id)
+
+    def lookup_inventory_stock(self, sku: str = "", **_) -> dict:
+        return self.adapter.lookup_inventory(sku)
+
+    def prepare_incident_resolution(self, incident_id: str = "", resolution_note: str = "", **_) -> dict:
+        if not incident_id or not resolution_note or len(str(resolution_note).strip()) < 3:
+            return {"status": "VALIDATION_ERROR", "message": "Provide the exact incident ID and resolution details."}
+        result = self.adapter.get_manager_incident(incident_id)
+        if result.get("status") != "OK":
+            return result
+        incident = result["incident"]
+        if incident.get("status") in ("RESOLVED", "AWAITING_VIEWER_CONFIRMATION"):
+            return {"status": "BLOCKED", "message": "AIMS incident is already resolved or awaiting reporter confirmation."}
+        proposal_id = uuid.uuid4().hex
+        clean_note = " ".join(str(resolution_note).split())
+        readback = f"Mark AIMS incident {incident_id} as addressed with this note: {clean_note}. AIMS will await the reporter's confirmation. No inventory or purchase order will be changed."
+        self.pending_resolution = {"proposal_id": proposal_id, "incident_id": incident_id,
+                                  "resolution_note": clean_note, "readback_delivered": False,
+                                  "readback": readback, "result": None}
+        self._utterances_at_proposal = self.user_utterances
+        self.state = "AWAITING_CONFIRMATION"
+        return {"status": "PROPOSED", "proposal_id": proposal_id, "readback_text": readback}
+
+    def confirm_incident_resolution(self, proposal_id: str = "", operator_confirmation_quote: str = "", via_ui: bool = False, **_) -> dict:
+        proposal = self.pending_resolution
+        if proposal_id in self._resolution_cache:
+            return self._resolution_cache[proposal_id]
+        if not proposal or proposal.get("proposal_id") != proposal_id:
+            return {"status": "BLOCKED", "message": "No matching pending AIMS resolution proposal."}
+        if not proposal.get("readback_delivered"):
+            return {"status": "BLOCKED", "message": "Wait until the AIMS resolution read-back finishes."}
+        if not via_ui and self.user_utterances <= self._utterances_at_proposal:
+            return {"status": "BLOCKED", "message": "A new operator confirmation after the read-back is required."}
+        # Never trust the model-supplied quote as proof of confirmation. Use only
+        # the operator transcript captured by this session's receive loop.
+        if not via_ui and classify_confirmation(self._transcript_since_proposal) != "YES":
+            return {"status": "BLOCKED", "message": "Confirmation was not clearly affirmative."}
+        result = self.adapter.resolve_manager_incident(proposal["incident_id"], proposal["resolution_note"])
+        if result.get("status") in ("UPDATED", "ALREADY_PROCESSED"):
+            self._resolution_cache[proposal_id] = result
+            proposal["result"] = result
+            proposal["confirmed"] = True
+            self.state = "COMPLETED"
+        return result
+
+    def ui_confirm(self) -> dict:
+        if not self.pending_resolution:
+            return {"status": "BLOCKED", "message": "Nothing to confirm."}
+        return self.confirm_incident_resolution(self.pending_resolution["proposal_id"], via_ui=True)
+
+    def ui_reject(self) -> dict:
+        if not self.pending_resolution:
+            return {"status": "BLOCKED", "message": "Nothing to reject."}
+        self.pending_resolution = None
+        self.state = "LISTENING"
+        return {"status": "REJECTED", "message": "Resolution proposal discarded; AIMS was not changed."}
+
+    def tool_mapping(self, include_undo: bool = False) -> dict:
+        return {"query_manager_incidents": self.query_manager_incidents,
+                "get_manager_incident_details": self.get_manager_incident_details,
+                "lookup_inventory_stock": self.lookup_inventory_stock,
+                "prepare_incident_resolution": self.prepare_incident_resolution,
+                "confirm_incident_resolution": self.confirm_incident_resolution}
+
+    def snapshot(self) -> dict:
+        snapshot = super().snapshot()
+        snapshot["proposal"] = self.pending_resolution
+        return snapshot
 
 
 class AimsWorkflowSession(WorkflowSession):
@@ -727,6 +857,24 @@ class AimsWorkflowSession(WorkflowSession):
             return {"status": "ERROR", "message": "AIMS incident analytics are unavailable."}
         return summarize()
 
+    def lookup_inventory_stock(self, sku: str = "", **_) -> dict:
+        lookup = getattr(self.adapter, "lookup_inventory", None)
+        if lookup is None:
+            return {"status": "ERROR", "message": "Inventory lookup is unavailable."}
+        return lookup(sku)
+
+    def get_my_incident_history(self, **_) -> dict:
+        lookup = getattr(self.adapter, "get_my_incidents", None)
+        if lookup is None:
+            return {"status": "ERROR", "message": "Incident history is unavailable."}
+        return lookup()
+
+    def get_my_return_requests(self, **_) -> dict:
+        lookup = getattr(self.adapter, "get_my_return_requests", None)
+        if lookup is None:
+            return {"status": "ERROR", "message": "Return request history is unavailable."}
+        return lookup()
+
     def search_site_procedure(self, query: str = "", **_) -> dict:
         return self.knowledge_base.search(query)
 
@@ -740,6 +888,9 @@ class AimsWorkflowSession(WorkflowSession):
 
     def tool_mapping(self, include_undo: bool = False) -> dict:
         return {
+            "lookup_inventory_stock": self.lookup_inventory_stock,
+            "get_my_incident_history": self.get_my_incident_history,
+            "get_my_return_requests": self.get_my_return_requests,
             "search_site_procedure": self.search_site_procedure,
             "summarize_incident_history": self.summarize_incident_history,
             "lookup_incident_target": self.lookup_incident_target,
@@ -760,6 +911,21 @@ class AimsWorkflowSession(WorkflowSession):
 
 def aims_return_tool_declarations() -> list[dict]:
     return [
+        {
+            "name": "lookup_inventory_stock",
+            "description": "Read-only exact SKU lookup for available stock and the item's aisle, rack, and bin. Never guesses an SKU.",
+            "parameters": {"type": "OBJECT", "properties": {"sku": {"type": "STRING"}}, "required": ["sku"]},
+        },
+        {
+            "name": "get_my_incident_history",
+            "description": "Read-only status and resolution-event history for incidents reported by the signed-in Viewer.",
+            "parameters": {"type": "OBJECT", "properties": {}},
+        },
+        {
+            "name": "get_my_return_requests",
+            "description": "Read-only status of return requests submitted by the signed-in Viewer.",
+            "parameters": {"type": "OBJECT", "properties": {}},
+        },
         {
             "name": "lookup_return_sku",
             "description": "Verify the exact return SKU against AIMS and retrieve its authoritative item ID and name before preparing a return.",
@@ -822,6 +988,20 @@ class AimsReturnWorkflowSession(WorkflowSession):
             item = result["item"]
             self.verified_items[item["sku"].upper()] = item
         return result
+
+    def lookup_inventory_stock(self, sku: str = "", **_) -> dict:
+        lookup = getattr(self.adapter, "lookup_inventory", None)
+        if lookup is None:
+            return {"status": "ERROR", "message": "Inventory lookup is unavailable."}
+        return lookup(sku)
+
+    def get_my_incident_history(self, **_) -> dict:
+        lookup = getattr(self.adapter, "get_my_incidents", None)
+        return lookup() if lookup else {"status": "ERROR", "message": "Incident history is unavailable."}
+
+    def get_my_return_requests(self, **_) -> dict:
+        lookup = getattr(self.adapter, "get_my_return_requests", None)
+        return lookup() if lookup else {"status": "ERROR", "message": "Return request history is unavailable."}
 
     def propose_return_request(self, sku: str = "", quantity: int = 0, reason: str = "",
                                language: str | None = None, **_) -> dict:
@@ -899,6 +1079,9 @@ class AimsReturnWorkflowSession(WorkflowSession):
 
     def tool_mapping(self, include_undo: bool = False) -> dict:
         return {
+            "lookup_inventory_stock": self.lookup_inventory_stock,
+            "get_my_incident_history": self.get_my_incident_history,
+            "get_my_return_requests": self.get_my_return_requests,
             "lookup_return_sku": self.lookup_return_sku,
             "propose_return_request": self.propose_return_request,
             "confirm_and_create_return_request": self.confirm_and_create_work_order,

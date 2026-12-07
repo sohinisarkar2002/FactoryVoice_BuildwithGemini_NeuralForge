@@ -22,6 +22,8 @@ const connectionMessage = $("connectionMessage");
 const cmmsBadge = $("cmmsBadge");
 const mockCmmsSection = $("mockCmmsSection");
 const incidentAnalyticsCard = $("incidentAnalyticsCard");
+const managerResultsCard = $("managerResultsCard");
+const managerResults = $("managerResults");
 const attachPhotoBtn = $("attachPhotoBtn");
 const photoInput = $("photoInput");
 const photoStatus = $("photoStatus");
@@ -36,7 +38,8 @@ let appConfig = null;
 let authToken = null;
 let pendingAuthEvent = null;
 let sessionReady = false;
-const workflowFlow = new URLSearchParams(window.location.search).get("flow") === "return" ? "return" : "incident";
+const requestedFlow = new URLSearchParams(window.location.search).get("flow");
+const workflowFlow = ["return", "manager"].includes(requestedFlow) ? requestedFlow : "incident";
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -104,11 +107,11 @@ function updateConnectionReady() {
   if (!appConfig) return;
   if (appConfig.cmms_mode === "aims" && !authToken) {
     connectionMessage.textContent =
-      "Open FactoryVoice from the AIMS Viewer Dashboard so your signed-in session can be verified.";
+      "Open FactoryVoice from your AIMS portal so your signed-in session can be verified.";
   } else if (appConfig.cmms_mode === "mock") {
     connectionMessage.textContent = "Standalone mock mode. Demo data is synthetic and is not saved to AIMS.";
   } else {
-    connectionMessage.textContent = "Signed-in AIMS session received from the Viewer Dashboard.";
+    connectionMessage.textContent = "Signed-in AIMS session received from the AIMS portal.";
   }
   connectionMessage.classList.remove("error-text");
   connectBtn.disabled = !canConnect();
@@ -159,16 +162,35 @@ async function loadAppConfig() {
   if (workflowFlow === "return" && appConfig.cmms_mode !== "aims") {
     throw new Error("Return requests require AIMS integration mode.");
   }
+  if (workflowFlow === "manager" && appConfig.cmms_mode !== "aims") {
+    throw new Error("Manager tools require AIMS integration mode.");
+  }
 
   if (appConfig.cmms_mode === "aims") {
-    cmmsBadge.textContent = workflowFlow === "return" ? "AIMS RETURNS" : "AIMS INCIDENTS";
+    cmmsBadge.textContent = workflowFlow === "return" ? "AIMS RETURNS" : workflowFlow === "manager" ? "AIMS MANAGER" : "AIMS INCIDENTS";
     cmmsBadge.className = "badge good";
     cmmsBadge.title = workflowFlow === "return"
       ? "Confirmed defective-item return requests are saved to AIMS for manager inspection"
-      : "Confirmed incidents are saved to the shared AIMS incident history";
+      : workflowFlow === "manager" ? "Manager actions are validated and recorded by AIMS"
+        : "Confirmed incidents are saved to the shared AIMS incident history";
     mockCmmsSection.classList.add("hidden");
     if (workflowFlow === "incident") {
       incidentAnalyticsCard.classList.remove("hidden");
+    }
+    if (workflowFlow === "manager") {
+      document.title = "FactoryVoice - AIMS Manager assistant";
+      document.querySelector(".description-box h3").textContent = "Review AIMS incidents with FactoryVoice";
+      $("integrationDescription").textContent = "Search AIMS incidents, inspect resolution history, and prepare a manager resolution for your review.";
+      $("saveDescription").textContent = "Changes are sent to AIMS only after you confirm the exact read-back.";
+      $("footerMessage").textContent = "AIMS validates access and every update. FactoryVoice does not create purchase orders or change stock.";
+      $("attachPhotoBtn").classList.add("hidden");
+      $("photoStatus").textContent = "Manager workflows use AIMS incident records.";
+      document.querySelector('[data-step="listen"]').textContent = "Manager request";
+      document.querySelector('[data-step="verify"]').textContent = "AIMS record";
+      document.querySelector('[data-step="dupe"]').classList.add("hidden");
+      document.querySelector('[data-step="create"]').textContent = "AIMS update";
+      $("machineBox").textContent = "No AIMS record selected.";
+      document.querySelector("#proposalCard .card-title").textContent = "Resolution details & confirmation";
     }
     if (workflowFlow === "return") {
       document.title = "FactoryVoice - AIMS return assistant";
@@ -234,7 +256,8 @@ function activateSession() {
   if (appConfig.cmms_mode === "aims") {
     connectionMessage.textContent = workflowFlow === "return"
       ? "AIMS verified your session. Confirmed requests will appear in the manager inspection queue."
-      : "AIMS verified your session. Confirmed reports will appear in shared Incident History.";
+      : workflowFlow === "manager" ? "AIMS verified your Manager session. Incident data comes directly from AIMS."
+        : "AIMS verified your session. Confirmed reports will appear in shared Incident History.";
   }
   authSection.classList.add("hidden");
   sessionEndSection.classList.add("hidden");
@@ -249,7 +272,8 @@ function activateSession() {
   geminiClient.sendText(
     workflowFlow === "return"
       ? `System: A warehouse operator has just connected for a defective-item return. Greet them briefly in ${language} and ask for the exact SKU, quantity to return, and observed reason.`
-      : `System: A warehouse operator has just connected. Greet them briefly in ${language} and ask them to describe a machine, SKU, warehouse location, or other warehouse incident.`,
+      : workflowFlow === "manager" ? `System: An AIMS Manager has connected. Greet them briefly in ${language} and ask which AIMS incident or inventory information they need. Do not invent data or propose a write unless the Manager requests one.`
+        : `System: A warehouse operator has just connected. Greet them briefly in ${language} and ask them to describe a machine, SKU, warehouse location, or other warehouse incident.`,
     true
   );
 }
@@ -301,6 +325,24 @@ function handleJsonMessage(msg) {
       ) {
         window.parent.postMessage({ type: "factoryvoice-return-submitted" }, appConfig.parent_origin);
       }
+      if (
+        workflowFlow === "manager"
+        && msg.name === "confirm_incident_resolution"
+        && ["UPDATED", "ALREADY_PROCESSED"].includes(msg.result?.status)
+        && appConfig?.parent_origin
+      ) {
+        window.parent.postMessage({ type: "factoryvoice-manager-incident-updated" }, appConfig.parent_origin);
+      }
+      if (workflowFlow === "manager" && msg.name === "[ui] ui_confirm"
+        && ["UPDATED", "ALREADY_PROCESSED"].includes(msg.result?.status) && appConfig?.parent_origin) {
+        window.parent.postMessage({ type: "factoryvoice-manager-incident-updated" }, appConfig.parent_origin);
+      }
+      if (workflowFlow === "manager" && [
+        "query_manager_incidents", "get_manager_incident_details", "lookup_inventory_stock",
+        "confirm_incident_resolution", "[ui] ui_confirm",
+      ].includes(msg.name)) {
+        renderManagerResults(msg.result);
+      }
       break;
     case "state":
       renderState(msg.state);
@@ -324,6 +366,41 @@ function appendMessage(type, text) {
   chatLog.appendChild(msgDiv);
   chatLog.scrollTop = chatLog.scrollHeight;
   return msgDiv;
+}
+
+function renderManagerResults(result) {
+  if (!result || typeof result !== "object") return;
+  managerResultsCard.classList.remove("hidden");
+  const rows = Array.isArray(result.incidents) ? result.incidents
+    : result.incident ? [result.incident]
+      : [];
+  const statusCounts = result.status_counts && typeof result.status_counts === "object"
+    ? Object.entries(result.status_counts).map(([key, value]) => `${esc(key)}: ${esc(value)}`).join(" · ")
+    : "";
+  const stock = result.status === "VERIFIED" ? [
+    ["SKU", result.sku], ["Item", result.name], ["Stock", result.stockLevel],
+    ["Aisle", result.aisle], ["Rack", result.rack], ["Bin", result.bin],
+  ].filter(([, value]) => value !== undefined && value !== null && value !== "") : [];
+  managerResults.innerHTML = `
+    <p><b>${esc(result.status || "AIMS response")}</b>${result.matched_count !== undefined ? ` · ${esc(result.matched_count)} matching incidents` : ""}${result.unresolved_count !== undefined ? ` · ${esc(result.unresolved_count)} unresolved` : ""}</p>
+    ${statusCounts ? `<p>${statusCounts}</p>` : ""}
+    ${result.date_interpretation ? `<p class="note">${esc(result.date_interpretation)}</p>` : ""}
+    ${stock.length ? `<dl>${stock.map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>` : ""}
+    ${rows.map((incident) => `
+      <article class="incident-summary">
+        <div class="incident-summary-heading">${esc(incident.id || "AIMS incident")} <span class="tag">${esc(incident.status || "Unknown status")}</span></div>
+        <dl>
+          <dt>Type / target</dt><dd>${esc(incident.incident_type || "Unknown")} · ${esc(incident.target?.identifier || incident.target?.name || "Not provided by AIMS")}</dd>
+          <dt>Reported by</dt><dd>${esc(incident.reported_by || "Not provided by AIMS")}</dd>
+          <dt>Created</dt><dd>${esc(incident.created_at || "Not provided by AIMS")}</dd>
+          <dt>Details</dt><dd>${esc(incident.message || "Not provided by AIMS")}</dd>
+          <dt>Resolution note</dt><dd>${esc(incident.resolution_note || "None returned")}</dd>
+          <dt>Resolution history</dt><dd>${(incident.resolution_history || []).map((event) => `${esc(event.action)} · ${esc(event.at)}${event.note ? ` · ${esc(event.note)}` : ""}`).join("<br>") || "None returned"}</dd>
+        </dl>
+      </article>`).join("")}
+    ${result.status === "NOT_FOUND" || result.status === "ERROR" || result.status === "VALIDATION_ERROR" ? `<p class="alert warn">${esc(result.message || "AIMS could not complete this request.")}</p>` : ""}
+    ${result.truncated ? `<p class="note">Showing the first ${rows.length} records returned by AIMS.</p>` : ""}
+  `;
 }
 
 // ------------------------------------------------------------------ latency

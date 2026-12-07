@@ -29,10 +29,11 @@
       <main>
         <div class="auth-section" id="auth-section">
           <div class="description-box">
-            <h3>Report an incident with FactoryVoice</h3>
+            <h3>Warehouse help with FactoryVoice</h3>
             <ul>
-              <li>Report a machine, SKU, or general warehouse issue in English, Hindi, or Bengali.</li>
-              <li id="integrationDescription">The assistant checks AIMS for similar open incidents and reads back a proposed report.</li>
+              <li>Report machine, SKU, inventory, or location issues in English, Hindi, or Bengali.</li>
+              <li>Ask for exact SKU stock and bin details, your incident history, or your return request status. Replenishment requests go to manager review through Incident Reports.</li>
+              <li id="integrationDescription">For incidents and returns, the assistant checks AIMS and reads back a proposed request.</li>
               <li>Nothing is saved until you explicitly confirm by voice or with the on-screen button.</li>
               <li id="saveDescription">Confirmed reports appear in the same incident history as manual AIMS reports.</li>
             </ul>
@@ -127,6 +128,11 @@
                 <div id="proposalBox"></div>
                 <div id="createdBox"></div>
                 <div id="handoffBox"></div>
+              </div>
+
+              <div class="card hidden" id="managerResultsCard" aria-live="polite">
+                <div class="card-title">AIMS Manager results</div>
+                <div id="managerResults"></div>
               </div>
 
               <div class="card hidden" id="incidentAnalyticsCard">

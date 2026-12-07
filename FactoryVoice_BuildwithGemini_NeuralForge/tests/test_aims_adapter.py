@@ -26,12 +26,30 @@ def adapter():
                     "location": "Aisle 2",
                 },
             })
-        if request.url.path == "/api/items/lookup":
+        if request.url.path == "/api/items/voice-lookup":
             return httpx.Response(200, json={
                 "id": "item-id",
                 "sku": "SKU-22",
                 "name": "Packing tape",
+                "stockLevel": 18,
+                "aisle": "A2",
+                "rack": "R4",
+                "bin": "B12",
+                "reorderPoint": 8,
+                "unitCost": 42.5,
+                "preferredSupplier": {"name": "Private supplier"},
             })
+        if request.url.path == "/api/orders/incidents/mine":
+            return httpx.Response(200, json=[{
+                "id": "own-incident",
+                "incidentType": "SKU",
+                "item": {"sku": "SKU-22"},
+                "status": "IN_PROGRESS",
+                "createdAt": "2026-12-07T10:00:00Z",
+                "resolutionHistory": [{"action": "MANAGER_MARKED_RESOLVED", "at": "2026-12-07T11:00:00Z", "note": "private note"}],
+                "message": "private incident description",
+                "reportedBy": {"name": "private reporter"},
+            }])
         if request.url.path == "/api/orders/incidents/open":
             return httpx.Response(200, json=[{
                 "id": "existing-incident",
@@ -44,6 +62,16 @@ def adapter():
             return httpx.Response(201, json={"id": f"incident-{len(calls)}", "status": "PENDING_REVIEW"})
         if request.url.path == "/api/rma" and request.method == "POST":
             return httpx.Response(201, json={"id": "return-request-1", "status": "PENDING_INSPECTION"})
+        if request.url.path == "/api/rma" and request.method == "GET":
+            return httpx.Response(200, json=[{
+                "id": "own-return",
+                "status": "PENDING_INSPECTION",
+                "quantity": 2,
+                "createdAt": "2026-12-07T10:00:00Z",
+                "item": {"sku": "SKU-22", "name": "Packing tape"},
+                "reason": "private return details",
+                "reportedBy": {"name": "private reporter"},
+            }])
         return httpx.Response(404, json={"message": "Not found"})
 
     client = httpx.Client(
@@ -64,6 +92,51 @@ def test_factoryvoice_adapter_uses_the_supplied_aims_jwt(adapter):
     assert adapter.validate_session()["status"] == "OK"
     assert adapter.calls[0].url.path == "/api/auth/me"
     assert adapter.calls[0].headers["authorization"] == "Bearer viewer-jwt"
+
+
+def test_manager_adapter_requires_a_backend_verified_manager_role():
+    role = {"value": "MANAGER"}
+    client = httpx.Client(
+        base_url="http://aims.test",
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json={"role": role["value"]})),
+    )
+    manager = AimsAdapter(
+        base_url="http://aims.test", token="manager-jwt", confirmation_secret="test-secret",
+        expected_role="MANAGER", client=client,
+    )
+    assert manager.validate_session() == {"status": "OK", "role": "MANAGER"}
+    role["value"] = "VIEWER"
+    assert manager.validate_session()["status"] == "ERROR"
+
+
+def test_manager_incident_queries_use_authoritative_records_and_minimize_personal_data():
+    incident = {
+        "id": "3d5e0ae1-3e7d-4d55-89f0-05fe8602c381",
+        "incidentType": "SKU", "status": "PENDING_REVIEW",
+        "item": {"sku": "SKU-22", "name": "Packing tape", "unitCost": 42},
+        "reportedBy": {"id": "private-user-id", "name": "A. Operator", "email": "private@example.test"},
+        "message": "Please replenish 12 units", "aiSummary": "Categories: LOW_STOCK. Operating state reported: UNKNOWN.",
+        "createdAt": "2026-12-06T23:30:00Z", "resolutionHistory": [],
+    }
+    def handle(request):
+        if request.url.path == "/api/auth/me":
+            return httpx.Response(200, json={"role": "MANAGER"})
+        if request.url.path == "/api/orders/incidents":
+            return httpx.Response(200, json=[incident])
+        return httpx.Response(404, json={"message": "Not found"})
+
+    client = httpx.Client(base_url="http://aims.test", transport=httpx.MockTransport(handle))
+    manager = AimsAdapter(base_url="http://aims.test", token="manager-jwt", confirmation_secret="test-secret",
+                          expected_role="MANAGER", client=client)
+    result = manager.get_manager_incidents(replenishment_only=True, start_date="2026-12-06")
+    assert result["status"] == "OK"
+    assert result["matched_count"] == 1
+    assert result["incidents"][0]["reported_by"] == "A. Operator"
+    assert result["incidents"][0]["target"]["identifier"] == "SKU-22"
+    assert "email" not in result["incidents"][0]
+    assert "private-user-id" not in json.dumps(result)
+    assert manager.get_manager_incident(incident["id"])["incident"]["resolution_history"] == []
+    assert manager.get_manager_incident("not-an-id")["status"] == "VALIDATION_ERROR"
 
 
 def test_rejected_aims_jwt_does_not_fall_back_to_service_credentials():
@@ -331,3 +404,33 @@ def test_factoryvoice_return_request_rejects_changed_proposal(adapter):
 
     assert result["status"] == "CONFIRMATION_INVALID"
     assert not any(call.url.path == "/api/rma" for call in adapter.calls)
+
+
+def test_viewer_inventory_lookup_returns_only_stock_and_location_fields(adapter):
+    result = adapter.lookup_inventory("SKU-22")
+
+    assert result == {
+        "status": "FOUND",
+        "item": {
+            "sku": "SKU-22", "name": "Packing tape", "stock_available": 18,
+            "aisle": "A2", "rack": "R4", "bin": "B12", "reorder_point": 8,
+        },
+    }
+    assert adapter.calls[-1].url.path == "/api/items/voice-lookup"
+    assert "Private supplier" not in repr(result)
+    assert "unitCost" not in repr(result)
+
+
+def test_viewer_history_queries_return_only_scoped_status_fields(adapter):
+    incidents = adapter.get_my_incidents()
+    returns = adapter.get_my_return_requests()
+
+    assert incidents["incidents"][0]["id"] == "own-incident"
+    assert incidents["incidents"][0]["resolution_history"] == [{
+        "action": "MANAGER_MARKED_RESOLVED", "at": "2026-12-07T11:00:00Z"
+    }]
+    assert "private incident description" not in repr(incidents)
+    assert "private note" not in repr(incidents)
+    assert returns["return_requests"][0]["id"] == "own-return"
+    assert "private return details" not in repr(returns)
+    assert "private reporter" not in repr(returns)

@@ -4,13 +4,16 @@ import pytest
 
 from FactoryVoice_BuildwithGemini_NeuralForge.backend.workflow import (
     AimsWorkflowSession,
+    AimsManagerWorkflowSession,
     AimsReturnWorkflowSession,
     WorkflowSession,
     aims_return_tool_declarations,
     aims_tool_declarations,
+    aims_manager_tool_declarations,
     classify_confirmation,
     tool_declarations,
 )
+from FactoryVoice_BuildwithGemini_NeuralForge.backend.prompt_aims import AIMS_SYSTEM_PROMPT
 
 
 @pytest.fixture()
@@ -208,6 +211,9 @@ class FakeAimsAdapter:
         self.duplicate = duplicate
         self.created = []
         self.return_requests = []
+        self.purchase_orders = []
+        self.inventory = {"SKU-22": 18}
+        self._created_by_key = {}
 
     def lookup_machine(self, code):
         return {
@@ -253,12 +259,20 @@ class FakeAimsAdapter:
         }
 
     def create_work_order(self, payload, idempotency_key, confirmation_token, actor, language):
+        if idempotency_key in self._created_by_key:
+            return {
+                "status": "ALREADY_PROCESSED",
+                "work_order_id": self._created_by_key[idempotency_key],
+                "work_order": {"work_order_id": self._created_by_key[idempotency_key], "state": "PENDING_REVIEW"},
+            }
         self.created.append(payload)
-        return {
+        result = {
             "status": "CREATED",
             "work_order_id": "aims-incident-id",
             "work_order": {"work_order_id": "aims-incident-id", "state": "PENDING_REVIEW"},
         }
+        self._created_by_key[idempotency_key] = result["work_order_id"]
+        return result
 
     def prepare_return_request(self, sku, quantity, reason):
         return {
@@ -311,6 +325,44 @@ def test_aims_categories_wait_for_explicit_confirmation(incident_type, identifie
     assert result["status"] == "CREATED"
     assert len(adapter.created) == 1
     assert adapter.created[0]["incident_type"] == incident_type
+
+
+def test_replenishment_intent_requires_confirmation_creates_one_sku_incident_only():
+    adapter = FakeAimsAdapter()
+    workflow = AimsWorkflowSession(adapter)
+    description = "Operator requests replenishment of 12 units because the bin is nearly empty."
+
+    assert workflow.lookup_incident_target("SKU", "SKU-22")["status"] == "VERIFIED"
+    assert workflow.check_open_incidents("SKU", "SKU-22", ["OTHER"], description)["status"] == "NO_MATCH"
+    proposal = workflow.propose_incident("SKU", "SKU-22", description, ["OTHER"])
+    assert proposal["status"] == "PROPOSED"
+
+    # A model call without a new operator utterance after read-back cannot submit.
+    assert workflow.confirm_and_create_work_order(proposal["proposal_id"])["status"] == "BLOCKED"
+    assert adapter.created == []
+    assert adapter.purchase_orders == []
+    assert adapter.inventory["SKU-22"] == 18
+
+    workflow.note_assistant_turn_complete()
+    operator_says(workflow, "Yes, submit that request")
+    created = workflow.confirm_and_create_work_order(proposal["proposal_id"], "Yes, submit that request")
+    replay = workflow.confirm_and_create_work_order(proposal["proposal_id"], "Yes, submit that request")
+
+    assert created["status"] == "CREATED"
+    assert replay["status"] == "ALREADY_PROCESSED"
+    assert len(adapter.created) == 1
+    assert adapter.created[0]["incident_type"] == "SKU"
+    assert adapter.created[0]["target_id"] == "SKU-22"
+    assert "replenishment" in adapter.created[0]["description"].lower()
+    assert adapter.purchase_orders == []
+    assert adapter.inventory["SKU-22"] == 18
+
+
+def test_replenishment_intent_is_explained_as_manager_review_not_inventory_mutation():
+    prompt = AIMS_SYSTEM_PROMPT.lower()
+    assert "replenishment" in prompt
+    assert "manager review" in prompt
+    assert "never create a purchase order or change stock" in prompt
 
 
 def test_aims_return_requires_readback_and_explicit_confirmation():
@@ -388,3 +440,63 @@ def test_aims_confirmation_is_blocked_until_readback_finishes():
     assert workflow.confirm_and_create_work_order(proposal["proposal_id"])["status"] == "BLOCKED"
     operator_says(workflow, "Yes")
     assert workflow.confirm_and_create_work_order(proposal["proposal_id"])["status"] == "CREATED"
+
+
+class FakeManagerAimsAdapter:
+    def __init__(self):
+        self.resolutions = []
+
+    def get_manager_incident(self, incident_id):
+        return {"status": "OK", "incident": {"id": incident_id, "status": "PENDING_REVIEW"}}
+
+    def get_manager_incidents(self, **filters):
+        return {"status": "OK", "matched_count": 0, "incidents": [], "filters": filters}
+
+    def lookup_inventory(self, sku):
+        return {"status": "VERIFIED", "sku": sku, "stockLevel": 4}
+
+    def resolve_manager_incident(self, incident_id, resolution_note):
+        self.resolutions.append((incident_id, resolution_note))
+        return {"status": "UPDATED", "incident": {"id": incident_id, "status": "AWAITING_VIEWER_CONFIRMATION"}}
+
+
+def test_manager_tools_are_backend_only_and_read_operations_are_passthrough():
+    adapter = FakeManagerAimsAdapter()
+    workflow = AimsManagerWorkflowSession(adapter)
+    assert set(workflow.tool_mapping()) == {tool["name"] for tool in aims_manager_tool_declarations()}
+    assert workflow.query_manager_incidents(status="PENDING_REVIEW")["status"] == "OK"
+    assert workflow.lookup_inventory_stock("SKU-1")["stockLevel"] == 4
+    assert adapter.resolutions == []
+
+
+def test_manager_resolution_requires_exact_proposal_readback_and_fresh_confirmation():
+    adapter = FakeManagerAimsAdapter()
+    workflow = AimsManagerWorkflowSession(adapter)
+    incident_id = "3d5e0ae1-3e7d-4d55-89f0-05fe8602c381"
+    assert workflow.prepare_incident_resolution("", "fixed") ["status"] == "VALIDATION_ERROR"
+    proposal = workflow.prepare_incident_resolution(incident_id, "Replaced the damaged component")
+    assert proposal["status"] == "PROPOSED"
+    assert workflow.confirm_incident_resolution(proposal["proposal_id"], "yes")["status"] == "BLOCKED"
+    assert adapter.resolutions == []
+
+    workflow.note_assistant_turn_complete()
+    assert workflow.confirm_incident_resolution(proposal["proposal_id"], "yes")["status"] == "BLOCKED"
+    assert adapter.resolutions == []
+    operator_says(workflow, "yes, confirm this resolution")
+    result = workflow.confirm_incident_resolution(proposal["proposal_id"], "fabricated model quote")
+    assert result["status"] == "UPDATED"
+    assert result["incident"]["status"] == "AWAITING_VIEWER_CONFIRMATION"
+    assert workflow.confirm_incident_resolution(proposal["proposal_id"], "yes")["status"] == "UPDATED"
+    assert adapter.resolutions == [(incident_id, "Replaced the damaged component")]
+
+
+def test_manager_resolution_rejects_unclear_fresh_confirmation():
+    adapter = FakeManagerAimsAdapter()
+    workflow = AimsManagerWorkflowSession(adapter)
+    proposal = workflow.prepare_incident_resolution(
+        "3d5e0ae1-3e7d-4d55-89f0-05fe8602c381", "Replaced the damaged component"
+    )
+    workflow.note_assistant_turn_complete()
+    operator_says(workflow, "maybe later")
+    assert workflow.confirm_incident_resolution(proposal["proposal_id"], "yes") ["status"] == "BLOCKED"
+    assert adapter.resolutions == []

@@ -70,6 +70,7 @@ incident report or defective-item return submitted through AIMS APIs.
 | Incident classification and summary | The dashboard shows pending and submitted incident fields plus the deterministic `aiSummary` preview sent to AIMS |
 | Incident analytics | An AIMS incident dashboard panel displays read-only monthly counts, repeated assets, status age, reported fault categories, and operator-selected language |
 | Procedure lookup | Gemini Live can search a shared academic playbook and cite sections; the sample is not approved site policy and is not a Gemini Enterprise connection |
+| Viewer stock and status queries | Voice can look up exact SKU stock/bin fields and the signed-in Viewer’s own recent incident and return statuses through read-only AIMS APIs |
 | Noise handling | Browser echo cancellation, noise suppression and auto-gain, a built-in factory-noise generator for testing, repeat-on-doubt behaviour and a text fallback |
 
 In AIMS mode, AIMS's existing incident and return APIs and PostgreSQL database are the system of record. Warehouse location incidents use a free-text aisle/rack/bin target, including locations not registered in AIMS. The EDI file drop handles purchase orders, not maintenance work orders. The academic procedure corpus is a local, shared demo resource with no per-user access control; do not add confidential site documents to it.

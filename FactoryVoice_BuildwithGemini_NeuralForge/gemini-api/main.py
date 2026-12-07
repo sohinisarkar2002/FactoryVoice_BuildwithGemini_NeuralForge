@@ -27,12 +27,14 @@ from backend.security import (  # noqa: E402
     is_allowed_factoryvoice_origin,
 )
 from backend.prompt import SYSTEM_PROMPT  # noqa: E402
-from backend.prompt_aims import AIMS_RETURN_SYSTEM_PROMPT, AIMS_SYSTEM_PROMPT  # noqa: E402
+from backend.prompt_aims import AIMS_MANAGER_SYSTEM_PROMPT, AIMS_RETURN_SYSTEM_PROMPT, AIMS_SYSTEM_PROMPT  # noqa: E402
 from backend.workflow import (  # noqa: E402
     AimsWorkflowSession,
+    AimsManagerWorkflowSession,
     AimsReturnWorkflowSession,
     WorkflowSession,
     aims_return_tool_declarations,
+    aims_manager_tool_declarations,
     aims_tool_declarations,
     tool_declarations,
 )
@@ -157,7 +159,7 @@ async def websocket_endpoint(websocket: WebSocket):
             or not token.strip()
             or len(token) > 8192
             or language not in ("English", "Hindi", "Bengali")
-            or workflow_mode not in ("incident", "return")
+            or workflow_mode not in ("incident", "return", "manager")
         ):
             await websocket.close(code=1008, reason="AIMS authentication is required.")
             return
@@ -165,6 +167,7 @@ async def websocket_endpoint(websocket: WebSocket):
             base_url=AIMS_BASE_URL,
             token=token.strip(),
             confirmation_secret=FACTORYVOICE_CONFIRMATION_SECRET,
+            expected_role="MANAGER" if workflow_mode == "manager" else "VIEWER",
         )
         # The adapter owns the session token for outbound AIMS calls. Drop the
         # transient WebSocket message and local reference as soon as possible.
@@ -178,15 +181,23 @@ async def websocket_endpoint(websocket: WebSocket):
             await websocket.send_json({"type": "error", "error": "AIMS authentication failed. Sign in again."})
             await websocket.close(code=1008, reason="AIMS authentication failed.")
             return
-        workflow = (
-            AimsReturnWorkflowSession(adapter)
-            if workflow_mode == "return"
-            else AimsWorkflowSession(adapter)
-        )
+        workflow = {
+            "incident": AimsWorkflowSession,
+            "return": AimsReturnWorkflowSession,
+            "manager": AimsManagerWorkflowSession,
+        }[workflow_mode](adapter)
         workflow.language = language
         include_undo = False
-        system_instruction = AIMS_RETURN_SYSTEM_PROMPT if workflow_mode == "return" else AIMS_SYSTEM_PROMPT
-        aims_tools = aims_return_tool_declarations() if workflow_mode == "return" else aims_tool_declarations()
+        system_instruction = {
+            "incident": AIMS_SYSTEM_PROMPT,
+            "return": AIMS_RETURN_SYSTEM_PROMPT,
+            "manager": AIMS_MANAGER_SYSTEM_PROMPT,
+        }[workflow_mode]
+        aims_tools = {
+            "incident": aims_tool_declarations,
+            "return": aims_return_tool_declarations,
+            "manager": aims_manager_tool_declarations,
+        }[workflow_mode]()
         await websocket.send_json({"type": "auth_ok"})
     else:
         workflow = None
