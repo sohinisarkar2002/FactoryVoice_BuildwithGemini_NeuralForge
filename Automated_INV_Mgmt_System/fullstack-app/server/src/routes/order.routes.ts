@@ -20,6 +20,7 @@ router.get('/pick-tasks', authorizeRole(['VIEWER']), OrderController.viewerTasks
 router.post('/pick-tasks/:id/claim', authorizeRole(['VIEWER']), OrderController.claimTask);
 router.patch('/pick-tasks/:id', authorizeRole(['VIEWER']), OrderController.updateTask);
 router.get('/incidents', authorizeRole(['ADMIN', 'MANAGER', 'VIEWER']), OrderController.listIncidents);
+router.get('/incidents/mine', authorizeRole(['VIEWER']), OrderController.listMyIncidents);
 router.get('/incidents/open', authorizeRole(['ADMIN', 'MANAGER', 'VIEWER']), OrderController.listOpenIncidents);
 router.post('/incidents', authorizeRole(['VIEWER']), OrderController.createIncident);
 router.patch('/incidents/:id/resolve', authorizeRole(['ADMIN', 'MANAGER']), OrderController.resolveIncident);

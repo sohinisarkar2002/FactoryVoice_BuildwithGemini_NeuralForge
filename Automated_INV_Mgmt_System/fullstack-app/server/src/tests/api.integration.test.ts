@@ -3,12 +3,14 @@ import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 import request from 'supertest';
+import bcrypt from 'bcrypt';
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
 import { createApp } from '../app';
 import { AppDataSource } from '../config/data-source';
 import { User } from '../entities/User';
 import { Item } from '../entities/Item';
 import { RMA } from '../entities/RMA';
+import { PurchaseOrder } from '../entities/PurchaseOrder';
 import { pollIncomingOrders } from '../services/orderFileWatcher';
 
 dotenv.config();
@@ -65,6 +67,13 @@ describe('AIMS API integration tests', () => {
     expect(response.status).toBe(401);
   });
 
+  it('rejects Viewer voice lookup and self-history routes without a JWT', async () => {
+    const stock = await request(app).get('/api/items/voice-lookup?code=SKU-1');
+    const incidents = await request(app).get('/api/orders/incidents/mine');
+    expect(stock.status).toBe(401);
+    expect(incidents.status).toBe(401);
+  });
+
   it('rejects current-user lookup without a JWT', async () => {
     const response = await request(app).get('/api/auth/me');
     expect(response.status).toBe(401);
@@ -73,7 +82,11 @@ describe('AIMS API integration tests', () => {
 
 describe.skipIf(!databaseTests)('AIMS database-backed RBAC tests', () => {
   let adminToken = '';
+  let managerToken = '';
+  let managerAuth: { Authorization: string };
   let viewerToken = '';
+  let otherViewerToken = '';
+  let otherViewerId = '';
 
   beforeAll(async () => {
     await AppDataSource.initialize();
@@ -81,9 +94,26 @@ describe.skipIf(!databaseTests)('AIMS database-backed RBAC tests', () => {
     await AppDataSource.query(`DELETE FROM orders WHERE "orderRef" LIKE 'TEST-%'`);
     await AppDataSource.query(`DELETE FROM quarantine_logs WHERE "fileName" LIKE 'TEST-%'`);
     const adminLogin = await request(app).post('/api/auth/login').send({ email: 'admin@aims.com', password: 'securepassword123' });
+    const managerLogin = await request(app).post('/api/auth/login').send({ email: 'manager@aims.com', password: 'password123' });
     const viewerLogin = await request(app).post('/api/auth/login').send({ email: 'viewer@aims.com', password: 'password123' });
     adminToken = adminLogin.body.token;
+    managerToken = managerLogin.body.token;
+    managerAuth = { Authorization: `Bearer ${managerToken}` };
     viewerToken = viewerLogin.body.token;
+
+    const otherViewerEmail = `viewer-b-${Date.now()}@aims.test`;
+    const otherViewer = await AppDataSource.getRepository(User).save(AppDataSource.getRepository(User).create({
+      email: otherViewerEmail,
+      name: 'Regression Viewer B',
+      role: 'VIEWER',
+      approvalStatus: 'APPROVED',
+      passwordHash: await bcrypt.hash('regression-only-password', 4),
+    }));
+    otherViewerId = otherViewer.id;
+    const otherViewerLogin = await request(app)
+      .post('/api/auth/login')
+      .send({ email: otherViewerEmail, password: 'regression-only-password' });
+    otherViewerToken = otherViewerLogin.body.token;
   });
 
   afterAll(async () => {
@@ -99,6 +129,7 @@ describe.skipIf(!databaseTests)('AIMS database-backed RBAC tests', () => {
     if (AppDataSource.isInitialized) {
       await AppDataSource.query(`DELETE FROM orders WHERE "orderRef" LIKE 'TEST-%'`);
       await AppDataSource.query(`DELETE FROM quarantine_logs WHERE "fileName" LIKE 'TEST-%'`);
+      if (otherViewerId) await AppDataSource.getRepository(User).delete({ id: otherViewerId });
       await AppDataSource.destroy();
     }
   });
@@ -107,6 +138,44 @@ describe.skipIf(!databaseTests)('AIMS database-backed RBAC tests', () => {
     const response = await request(app).get('/api/items').set('Authorization', `Bearer ${adminToken}`);
     expect(response.status).toBe(200);
     expect(response.body).toHaveProperty('data');
+  });
+
+  it('returns minimal voice inventory projection to Viewer and Manager but denies Admin', async () => {
+    for (const token of [adminToken]) {
+      const denied = await request(app)
+        .get('/api/items/voice-lookup?code=SKU-1')
+        .set('Authorization', `Bearer ${token}`);
+      expect(denied.status).toBe(403);
+    }
+
+    const managerStock = await request(app)
+      .get('/api/items/voice-lookup?code=DEMO-SUPPLY-001')
+      .set(managerAuth);
+    expect(managerStock.status).toBe(200);
+    expect(managerStock.body).toMatchObject({ sku: 'DEMO-SUPPLY-001', stockLevel: 5 });
+    expect(managerStock.body).not.toHaveProperty('unitCost');
+
+    const catalogue = await request(app)
+      .get('/api/items?limit=1')
+      .set('Authorization', `Bearer ${viewerToken}`);
+    const item = catalogue.body.data?.[0];
+    if (!item) return;
+    const response = await request(app)
+      .get('/api/items/voice-lookup')
+      .query({ code: item.sku })
+      .set('Authorization', `Bearer ${viewerToken}`);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ id: item.id, sku: item.sku, name: item.name });
+    expect(response.body).toHaveProperty('stockLevel');
+    expect(response.body).not.toHaveProperty('unitCost');
+    expect(response.body).not.toHaveProperty('preferredSupplier');
+    expect(response.body).not.toHaveProperty('lastUpdatedByUser');
+
+    const invalidSku = await request(app)
+      .get('/api/items/voice-lookup?code=TEST-NO-SUCH-SKU')
+      .set('Authorization', `Bearer ${viewerToken}`);
+    expect(invalidSku.status).toBe(404);
+    expect(invalidSku.body.message).toContain('No item matches');
   });
 
   it('returns the authenticated AIMS role for FactoryVoice session validation', async () => {
@@ -138,6 +207,11 @@ describe.skipIf(!databaseTests)('AIMS database-backed RBAC tests', () => {
 
   it('blocks Viewer from creating inventory', async () => {
     const response = await request(app).post('/api/items').set('Authorization', `Bearer ${viewerToken}`).send({ sku: 'TEST-VIEWER', name: 'Blocked', category: 'Test', stockLevel: 1 });
+    expect(response.status).toBe(403);
+  });
+
+  it('blocks Manager access to Admin-only account administration', async () => {
+    const response = await request(app).get('/api/auth/pending-users').set(managerAuth);
     expect(response.status).toBe(403);
   });
 
@@ -206,6 +280,16 @@ describe.skipIf(!databaseTests)('AIMS database-backed RBAC tests', () => {
       );
       expect(listedVoiceIncident).not.toHaveProperty('sourceRequestId');
       expect(listedVoiceIncident.reportedBy).not.toHaveProperty('passwordHash');
+      const ownHistory = await request(app).get('/api/orders/incidents/mine').set(auth);
+      expect(ownHistory.body.filter((incident: { id: string }) => createdIds.includes(incident.id))).toHaveLength(3);
+      const forbiddenMineHistory = await request(app)
+        .get('/api/orders/incidents/mine')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(forbiddenMineHistory.status).toBe(403);
+      const forbiddenManagerHistory = await request(app)
+        .get('/api/orders/incidents/mine')
+        .set('Authorization', `Bearer ${managerToken}`);
+      expect(forbiddenManagerHistory.status).toBe(403);
       const open = await request(app)
         .get('/api/orders/incidents/open?incidentType=OTHER')
         .set(auth);
@@ -236,7 +320,103 @@ describe.skipIf(!databaseTests)('AIMS database-backed RBAC tests', () => {
     }
   });
 
-  it('creates FactoryVoice return requests idempotently for the authenticated viewer', async () => {
+  it('isolates incident and return history between two Viewers', async () => {
+    const viewerA = { Authorization: `Bearer ${viewerToken}` };
+    const viewerB = { Authorization: `Bearer ${otherViewerToken}` };
+    const createdIncidentIds: string[] = [];
+    const createdRmaIds: string[] = [];
+
+    const item = (await AppDataSource.getRepository(Item).find({ take: 1 }))[0];
+    if (!item) throw new Error('The isolated test database must contain a seeded item.');
+
+    try {
+      const incidentA = await request(app).post('/api/orders/incidents').set(viewerA)
+        .send({ incidentType: 'OTHER', message: 'TEST viewer A private incident' });
+      const incidentB = await request(app).post('/api/orders/incidents').set(viewerB)
+        .send({ incidentType: 'OTHER', message: 'TEST viewer B private incident' });
+      expect(incidentA.status).toBe(201);
+      expect(incidentB.status).toBe(201);
+      createdIncidentIds.push(incidentA.body.id, incidentB.body.id);
+
+      const historyA = await request(app).get('/api/orders/incidents/mine').set(viewerA);
+      const historyB = await request(app).get('/api/orders/incidents/mine').set(viewerB);
+      expect(historyA.body.map((incident: { id: string }) => incident.id)).toContain(incidentA.body.id);
+      expect(historyA.body.map((incident: { id: string }) => incident.id)).not.toContain(incidentB.body.id);
+      expect(historyB.body.map((incident: { id: string }) => incident.id)).toContain(incidentB.body.id);
+      expect(historyB.body.map((incident: { id: string }) => incident.id)).not.toContain(incidentA.body.id);
+      const directOtherIncident = await request(app)
+        .get(`/api/orders/incidents/${incidentB.body.id}`)
+        .set(viewerA);
+      expect(directOtherIncident.status).toBe(404);
+
+      const rmaA = await request(app).post('/api/rma').set(viewerA)
+        .send({ itemId: item.id, quantity: 1, reason: 'TEST viewer A return' });
+      const rmaB = await request(app).post('/api/rma').set(viewerB)
+        .send({ itemId: item.id, quantity: 1, reason: 'TEST viewer B return' });
+      expect(rmaA.status).toBe(201);
+      expect(rmaB.status).toBe(201);
+      createdRmaIds.push(rmaA.body.id, rmaB.body.id);
+
+      const returnsA = await request(app).get('/api/rma').set(viewerA);
+      const returnsB = await request(app).get('/api/rma').set(viewerB);
+      expect(returnsA.body.map((rma: { id: string }) => rma.id)).toContain(rmaA.body.id);
+      expect(returnsA.body.map((rma: { id: string }) => rma.id)).not.toContain(rmaB.body.id);
+      expect(returnsB.body.map((rma: { id: string }) => rma.id)).toContain(rmaB.body.id);
+      expect(returnsB.body.map((rma: { id: string }) => rma.id)).not.toContain(rmaA.body.id);
+      const directOtherReturn = await request(app).get(`/api/rma/${rmaB.body.id}`).set(viewerA);
+      expect(directOtherReturn.status).toBe(404);
+    } finally {
+      for (const id of createdIncidentIds) await AppDataSource.getRepository('incidents').delete({ id });
+      for (const id of createdRmaIds) await AppDataSource.getRepository(RMA).delete({ id });
+    }
+  });
+
+  it('persists a confirmed replenishment as one SKU incident without a PO or stock change', async () => {
+    const item = await AppDataSource.getRepository(Item).findOneByOrFail({ sku: 'DEMO-SUPPLY-001' });
+    const stockBefore = item.stockLevel;
+    const purchaseOrdersBefore = await AppDataSource.getRepository(PurchaseOrder).count();
+    const sourceRequestId = `TEST-REPLENISH-${Date.now()}`;
+    const payload = {
+      incidentType: 'SKU',
+      itemId: item.id,
+      message: 'TEST replenishment request: operator asks for 12 units because this bin is nearly empty.',
+      source: 'FACTORYVOICE',
+      operatorLanguage: 'English',
+      sourceRequestId,
+    };
+    let createdId = '';
+
+    try {
+      const created = await request(app)
+        .post('/api/orders/incidents')
+        .set('Authorization', `Bearer ${viewerToken}`)
+        .send(payload);
+      expect(created.status).toBe(201);
+      expect(created.body.incidentType).toBe('SKU');
+      expect(created.body.item.id).toBe(item.id);
+      createdId = created.body.id;
+
+      const replay = await request(app)
+        .post('/api/orders/incidents')
+        .set('Authorization', `Bearer ${viewerToken}`)
+        .send(payload);
+      expect(replay.status).toBe(200);
+      expect(replay.body.id).toBe(createdId);
+
+      const matchingIncidents = await AppDataSource.getRepository('incidents').count({
+        where: { sourceRequestId }
+      });
+      const itemAfter = await AppDataSource.getRepository(Item).findOneByOrFail({ id: item.id });
+      const purchaseOrdersAfter = await AppDataSource.getRepository(PurchaseOrder).count();
+      expect(matchingIncidents).toBe(1);
+      expect(itemAfter.stockLevel).toBe(stockBefore);
+      expect(purchaseOrdersAfter).toBe(purchaseOrdersBefore);
+    } finally {
+      if (createdId) await AppDataSource.getRepository('incidents').delete({ id: createdId });
+    }
+  });
+
+  it('creates FactoryVoice returns idempotently and preserves manual return submission', async () => {
     const item = (await AppDataSource.getRepository(Item).find({ take: 1 }))[0];
     if (!item) throw new Error('The test database must contain at least one item.');
     const sourceRequestId = `TEST-FACTORYVOICE-RMA-${Date.now()}`;
@@ -302,11 +482,24 @@ describe.skipIf(!databaseTests)('AIMS database-backed RBAC tests', () => {
 
       const managerResolution = await request(app)
         .patch(`/api/orders/incidents/${confirmedIncident.body.id}/resolve`)
-        .set(adminAuth)
+        .set(managerAuth)
         .send({ resolutionNote: 'TEST fix applied' });
       expect(managerResolution.status).toBe(200);
       expect(managerResolution.body.status).toBe('AWAITING_VIEWER_CONFIRMATION');
       expect(managerResolution.body.resolutionConfirmedAt).toBeNull();
+      expect(managerResolution.body.resolutionHistory).toHaveLength(1);
+      const resolutionAudit = await AppDataSource.query(
+        `SELECT action, "entityId", details FROM audit_logs WHERE "entityId" = $1 AND action = $2`,
+        [confirmedIncident.body.id, 'INCIDENT_MARKED_RESOLVED']
+      );
+      expect(resolutionAudit).toHaveLength(1);
+      expect(resolutionAudit[0].details).toMatchObject({ fromStatus: 'PENDING_REVIEW', toStatus: 'AWAITING_VIEWER_CONFIRMATION' });
+      const duplicateManagerResolution = await request(app)
+        .patch(`/api/orders/incidents/${confirmedIncident.body.id}/resolve`)
+        .set(managerAuth)
+        .send({ resolutionNote: 'TEST fix applied' });
+      expect(duplicateManagerResolution.status).toBe(409);
+      expect(duplicateManagerResolution.body.status).toBeUndefined();
 
       const viewerIncidentHistory = await request(app).get('/api/orders/incidents').set(viewerAuth);
       expect(viewerIncidentHistory.body).toEqual(expect.arrayContaining([
@@ -354,7 +547,7 @@ describe.skipIf(!databaseTests)('AIMS database-backed RBAC tests', () => {
 
       const secondManagerResolution = await request(app)
         .patch(`/api/orders/incidents/${reopenedIncident.body.id}/resolve`)
-        .set(adminAuth)
+        .set(managerAuth)
         .send({ resolutionNote: 'TEST second fix attempt' });
       expect(secondManagerResolution.body.status).toBe('AWAITING_VIEWER_CONFIRMATION');
 
@@ -422,7 +615,15 @@ describe.skipIf(!databaseTests)('AIMS database-backed RBAC tests', () => {
     const first = await request(app).post('/api/integrations/orders').set('X-Integration-Key', process.env.INTEGRATION_API_KEY || 'test-key').set('Idempotency-Key', key).send(payload);
     const second = await request(app).post('/api/integrations/orders').set('X-Integration-Key', process.env.INTEGRATION_API_KEY || 'test-key').set('Idempotency-Key', key).send(payload);
     expect([201, 401]).toContain(first.status);
-    if (first.status === 201) expect(second.status).toBe(200);
+    if (first.status === 201) {
+      expect(second.status).toBe(200);
+      const conflictingPayload = await request(app)
+        .post('/api/integrations/orders')
+        .set('X-Integration-Key', process.env.INTEGRATION_API_KEY || 'test-key')
+        .set('Idempotency-Key', key)
+        .send({ ...payload, quantity: 2 });
+      expect(conflictingPayload.status).toBe(409);
+    }
   });
 
   it('processes a valid incoming file without an API sync call', async () => {

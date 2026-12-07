@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { isAxiosError } from 'axios';
 import api from '../api';
 import toast from 'react-hot-toast';
-import { History as HistoryIcon, ShieldAlert, CheckCircle2, Package, BarChart3, RefreshCw, AlertTriangle, ClipboardList, RotateCw, MapPin, ChevronDown, ChevronUp, CheckSquare } from 'lucide-react';
+import { History as HistoryIcon, ShieldAlert, CheckCircle2, Package, BarChart3, RefreshCw, AlertTriangle, ClipboardList, RotateCw, MapPin, ChevronDown, ChevronUp, CheckSquare, Mic } from 'lucide-react';
 import InventoryMetrics from '../components/InventoryMetrics';
 import NotificationBell from '../components/NotificationBell';
 import { useDashboardRealtime } from '../hooks/useDashboardRealtime';
@@ -101,8 +101,12 @@ interface Forecast {
 
 export default function ManagerDashboard() {
   const navigate = useNavigate();
+  const factoryVoiceFrame = useRef<HTMLIFrameElement>(null);
+  const factoryVoiceUrl = import.meta.env.VITE_FACTORYVOICE_URL || 'http://localhost:8000';
+  const factoryVoiceOrigin = new URL(factoryVoiceUrl, window.location.origin).origin;
 
   const [activeTab, setActiveTab] = useState<'approvals' | 'inventory' | 'movements' | 'audit'>('approvals');
+  const [isManagerVoiceOpen, setIsManagerVoiceOpen] = useState(false);
 
   const [items, setItems] = useState<Item[]>([]);
   const [loading, setLoading] = useState(true);
@@ -196,6 +200,21 @@ export default function ManagerDashboard() {
   const userString = sessionStorage.getItem('user');
   const user = userString ? JSON.parse(userString) : null;
   const token = sessionStorage.getItem('token');
+
+  useEffect(() => {
+    if (!isManagerVoiceOpen || !token || user?.role !== 'MANAGER') return;
+    const handleFactoryVoiceMessage = (event: MessageEvent) => {
+      if (event.origin !== factoryVoiceOrigin || event.source !== factoryVoiceFrame.current?.contentWindow) return;
+      if (event.data?.type === 'factoryvoice-ready') {
+        factoryVoiceFrame.current?.contentWindow?.postMessage({ type: 'factoryvoice-auth', token }, factoryVoiceOrigin);
+      } else if (event.data?.type === 'factoryvoice-manager-incident-updated') {
+        void api.get('/api/orders/incidents', { headers: { Authorization: `Bearer ${token}` } })
+          .then(res => setIncidents(res.data)).catch(() => toast.error('Could not refresh AIMS incidents.'));
+      }
+    };
+    window.addEventListener('message', handleFactoryVoiceMessage);
+    return () => window.removeEventListener('message', handleFactoryVoiceMessage);
+  }, [factoryVoiceOrigin, isManagerVoiceOpen, token, user?.role]);
 
   const fetchInventory = async (search = searchTerm, category = categoryFilter, page = currentPage, sort = sortField, order = sortOrder) => {
     try {
@@ -438,6 +457,9 @@ export default function ManagerDashboard() {
                 {pendingWithAdmin === 0 && pendingOrders.length === 0 && lowStockAlerts.length === 0 && <span className="text-emerald-400 font-semibold">All clear</span>}
               </span>
               <NotificationBell token={token} />
+              <button onClick={() => setIsManagerVoiceOpen(true)} className="inline-flex items-center gap-2 rounded-md bg-emerald-500 px-3 py-2 text-sm font-semibold text-slate-900 hover:bg-emerald-400" aria-label="Open FactoryVoice Manager assistant">
+                <Mic size={16} /> FactoryVoice
+              </button>
               <span className="text-sm text-emerald-100 border-l border-emerald-800 pl-4"><span className="font-semibold">{user?.name || 'Manager'}</span></span>
               <button onClick={handleLogout} className="text-sm font-medium text-red-400 hover:text-red-300 transition-colors">Logout</button>
             </div>
@@ -1254,6 +1276,26 @@ export default function ManagerDashboard() {
                 <button type="submit" className="px-4 py-2 bg-emerald-600 text-white rounded hover:bg-emerald-700 font-semibold">Approve</button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {isManagerVoiceOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-3 sm:p-6" role="dialog" aria-modal="true" aria-label="FactoryVoice Manager assistant">
+          <div className="w-full max-w-6xl rounded-lg bg-white p-4 shadow-xl">
+            <div className="mb-3 flex items-center justify-between">
+              <div><h2 className="font-bold text-gray-900">FactoryVoice Manager Assistant</h2><p className="text-sm text-gray-500">AIMS validates all incident data and updates.</p></div>
+              <button onClick={() => setIsManagerVoiceOpen(false)} className="rounded px-3 py-2 text-sm text-gray-600 hover:bg-gray-100" aria-label="Close FactoryVoice">Close</button>
+            </div>
+            <iframe
+              ref={factoryVoiceFrame}
+              src={(() => { const url = new URL(factoryVoiceUrl, window.location.origin); url.searchParams.set('flow', 'manager'); return url.toString(); })()}
+              title="FactoryVoice AIMS Manager assistant"
+              allow="microphone; autoplay"
+              referrerPolicy="strict-origin"
+              className="w-full rounded border border-gray-200"
+              style={{ height: 'min(900px, 82vh)' }}
+            />
           </div>
         </div>
       )}

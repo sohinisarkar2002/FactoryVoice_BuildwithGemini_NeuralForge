@@ -8,6 +8,7 @@ const router = Router();
 // GET /api/items - Accessible by ANY authenticated user (Admin, Manager, Viewer)
 router.get('/', authenticateToken, ItemController.getAll);
 router.get('/export.csv', authenticateToken, ItemController.exportCsv);
+router.get('/voice-lookup', authenticateToken, authorizeRole(['VIEWER', 'MANAGER']), ItemController.voiceLookup);
 router.get('/lookup', authenticateToken, ItemController.lookup);
 // GET /api/items/categories - distinct category list for filter dropdowns
 router.get('/categories', authenticateToken, ItemController.getCategories);

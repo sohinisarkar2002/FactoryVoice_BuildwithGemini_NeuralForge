@@ -14,28 +14,57 @@ export class IntegrationOrderController {
       return res.status(400).json({ message: 'orderRef, targetSku, and a positive integer quantity are required.' });
     }
     const repository = AppDataSource.getRepository(Order);
+    const normalizedOrder = {
+      orderRef: String(orderRef).trim(),
+      clientName: clientName ? String(clientName).trim() : null,
+      targetSku: String(targetSku).trim(),
+      itemName: itemName ? String(itemName).trim() : null,
+      category: category ? String(category).trim() : null,
+      quantity,
+      priority: String(priority).toUpperCase() === 'HIGH' ? 'HIGH' : 'NORMAL',
+    };
+    const replayMatchesRequest = (order: Order) => order.idempotencyKey === idempotencyKey
+      && order.orderRef === normalizedOrder.orderRef
+      && order.clientName === normalizedOrder.clientName
+      && order.targetSku === normalizedOrder.targetSku
+      && order.itemName === normalizedOrder.itemName
+      && order.category === normalizedOrder.category
+      && order.quantity === normalizedOrder.quantity
+      && order.priority === normalizedOrder.priority;
+    const sendReplay = (order: Order) => res.status(200).json({
+      id: order.id, orderRef: order.orderRef, status: order.status,
+      replayed: true, message: 'Previously accepted idempotent request.'
+    });
     const replay = await repository.findOne({ where: { idempotencyKey } });
-    if (replay) return res.status(200).json({ id: replay.id, orderRef: replay.orderRef, status: replay.status, replayed: true, message: 'Previously accepted idempotent request.' });
-    const existing = await repository.findOne({ where: { orderRef: String(orderRef).trim() } });
+    if (replay) {
+      return replayMatchesRequest(replay)
+        ? sendReplay(replay)
+        : res.status(409).json({ message: 'Idempotency-Key has already been used for a different request.' });
+    }
+    const existing = await repository.findOne({ where: { orderRef: normalizedOrder.orderRef } });
+    if (existing && replayMatchesRequest(existing)) return sendReplay(existing);
     if (existing) return res.status(409).json({ message: 'An order with this orderRef already exists.', orderId: existing.id });
 
     let order: Order;
     try {
       order = await repository.save(repository.create({
-        orderRef: String(orderRef).trim(),
+        orderRef: normalizedOrder.orderRef,
         idempotencyKey,
-        clientName: clientName ? String(clientName).trim() : null,
-        targetSku: String(targetSku).trim(),
-        itemName: itemName ? String(itemName).trim() : null,
-        category: category ? String(category).trim() : null,
-        quantity,
-        priority: String(priority).toUpperCase() === 'HIGH' ? 'HIGH' as OrderPriority : 'NORMAL',
+        clientName: normalizedOrder.clientName,
+        targetSku: normalizedOrder.targetSku,
+        itemName: normalizedOrder.itemName,
+        category: normalizedOrder.category,
+        quantity: normalizedOrder.quantity,
+        priority: normalizedOrder.priority as OrderPriority,
         fileSource: 'external-api'
       }));
     } catch (error: any) {
       if (error?.code === '23505') {
         const concurrentReplay = await repository.findOne({ where: { idempotencyKey } });
-        if (concurrentReplay) return res.status(200).json({ id: concurrentReplay.id, orderRef: concurrentReplay.orderRef, status: concurrentReplay.status, replayed: true, message: 'Previously accepted idempotent request.' });
+        if (concurrentReplay && replayMatchesRequest(concurrentReplay)) return sendReplay(concurrentReplay);
+        if (concurrentReplay) return res.status(409).json({ message: 'Idempotency-Key has already been used for a different request.' });
+        const concurrentOrderRef = await repository.findOne({ where: { orderRef: normalizedOrder.orderRef } });
+        if (concurrentOrderRef && replayMatchesRequest(concurrentOrderRef)) return sendReplay(concurrentOrderRef);
       }
       throw error;
     }
