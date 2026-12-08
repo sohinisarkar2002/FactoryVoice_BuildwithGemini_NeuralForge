@@ -1,4 +1,3 @@
-
 # FactoryVoice — Voice-Driven Warehouse Workflows
 
 **Build with Gemini · Team NeuralForge**
@@ -406,7 +405,7 @@ For AIMS database settings and migrations, refer to the AIMS server documentatio
 
 FactoryVoice includes automated Python tests covering workflow and adapter behavior.
 
-The latest documented full test run reported **105 passing tests**.
+The latest documented full test run reported **127 passing tests**.
 
 Run the tests from the FactoryVoice project directory:
 
