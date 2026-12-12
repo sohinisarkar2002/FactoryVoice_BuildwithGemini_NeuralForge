@@ -22,6 +22,13 @@ Viewer session and cannot create incidents.
 The embedded app receives the AIMS JWT through origin-checked `postMessage`, keeps it in memory, and sends it only in
 the initial WebSocket authentication message. The operator chooses English, Hindi, or Bengali before connecting.
 
+In either Viewer voice workflow, operators can also ask for an exact SKU's stock and aisle/rack/bin, their own recent
+incident status/resolution-event history, and their own return-request statuses. These are read-only AIMS queries.
+Inventory lookup uses a Viewer-only API projection that omits unit cost, supplier, and user audit metadata; incident
+history is filtered by the authenticated reporter in AIMS, and return history uses AIMS's existing Viewer-scoped list.
+In the Incident Reports workflow, a replenishment request for a verified SKU is recorded as an AIMS inventory
+incident for manager review; it does not create a purchase order or change stock.
+
 ## Dashboard summaries
 
 In the signed-in **AIMS Viewer → Incident Reports** workflow:
@@ -47,6 +54,6 @@ the standalone mock demo.
 See the project [README](../README.md) for all settings, integration steps, testing, and deployment guidance. Never
 commit `.env`, AIMS tokens, or confirmation secrets.
 
-The repository's latest full test run completed with **133 passed**. Manual live-voice testing is reported by the
+The repository's latest full test run completed with **143 passed**. Manual live-voice testing is reported by the
 project team; repeatable per-language accuracy, noise-resilience, and latency benchmark results are not yet published.
 The dashboard's AIMS summaries have not been verified against a live AIMS browser session in this test run.

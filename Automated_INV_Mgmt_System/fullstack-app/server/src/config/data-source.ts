@@ -30,7 +30,7 @@ const isProduction = process.env.NODE_ENV === 'production';
 
 export const AppDataSource = new DataSource({
   type: 'postgres',
-  url: process.env.TEST_DATABASE_URL || process.env.DATABASE_URL,
+  url: process.env.DATABASE_URL || process.env.TEST_DATABASE_URL,
   entities: [
     User,
     Item,

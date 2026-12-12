@@ -172,5 +172,10 @@ desktop.ini
 # Office lock/temp files and local copies of reports
 ~$*
 *.tmp
+
 *.swp
 *.swo
+
+.aims-demo-browser-profile/
+.pytest-manager-tmp/
+ 

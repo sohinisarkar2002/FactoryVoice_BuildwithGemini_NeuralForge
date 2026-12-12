@@ -443,7 +443,7 @@ For AIMS database settings and migrations, refer to the AIMS server documentatio
 
 FactoryVoice includes automated Python tests covering workflow and adapter behavior.
 
-The latest full test run reported **133 passing Python tests**. The AIMS server adds 17 AI unit tests plus database-gated integration tests.
+The latest full test run reported **143 passing Python tests**. The AIMS server adds 17 AI unit tests plus database-gated integration tests.
 
 Run the tests from the repository root (the tests import the package by its full name):
 

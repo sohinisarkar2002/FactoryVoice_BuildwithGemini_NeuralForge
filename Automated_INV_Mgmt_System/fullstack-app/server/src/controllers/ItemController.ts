@@ -55,6 +55,31 @@ export class ItemController {
     });
   }
 
+  // Minimal, exact-match projection for the authenticated Viewer voice assistant.
+  // Avoid exposing cost, suppliers, or user audit metadata to a read-only lookup.
+  static async voiceLookup(req: AuthRequest, res: Response) {
+    const code = String(req.query.code || '').trim();
+    if (!code || code.length > 100) {
+      return res.status(400).json({ message: 'A SKU/barcode code of 1 to 100 characters is required.' });
+    }
+    const item = await itemRepository
+      .createQueryBuilder('item')
+      .where('LOWER(item.sku) = LOWER(:code)', { code })
+      .andWhere('item.deletedAt IS NULL')
+      .getOne();
+    if (!item) return res.status(404).json({ message: 'No item matches this SKU/barcode.' });
+    return res.json({
+      id: item.id,
+      sku: item.sku,
+      name: item.name,
+      stockLevel: item.stockLevel,
+      aisle: item.aisle,
+      rack: item.rack,
+      bin: item.bin,
+      reorderPoint: item.reorderPoint
+    });
+  }
+
   // Create a new item (Includes Category, Image, Wayfinding Coordinates, and Ownership)
   static async create(req: AuthRequest, res: Response) {
     try {

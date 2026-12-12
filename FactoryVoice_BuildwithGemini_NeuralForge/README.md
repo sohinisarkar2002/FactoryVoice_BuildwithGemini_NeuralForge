@@ -95,7 +95,7 @@ In AIMS mode, AIMS's existing incident and return APIs and PostgreSQL database a
 ### Readiness snapshot
 
 - **Core prototype:** The voice-to-confirmed-action workflow, mock CMMS, authenticated AIMS adapter, exception paths, and human approval/handoff flows are implemented.
-- **Automated validation:** The latest full suite completed with 133 passing tests. This validates workflow and adapter behavior, not live model accuracy.
+- **Automated validation:** The latest full suite completed with 143 passing tests. This validates workflow and adapter behavior, not live model accuracy.
 - **Voice flows:** Three confirm-before-write flows share one gateway: incident reports, defective-item returns, and blind cycle counts (`?flow=incident|return|count`). The count flow never reads the system stock aloud.
 - **Manual voice validation:** The team reports testing multilingual/code-switched input, unclear/noisy input, and spoken corrections or interruptions. A repeatable test log and quantitative results are not included in this repository.
 - **AIMS dashboard:** Proposal classification/summary and read-only incident-history analytics are visible in the signed-in AIMS incident workflow. A live AIMS browser session was not validated as part of this test run.
@@ -348,7 +348,7 @@ lookups of IDs that do not exist.
 python -m pytest -q
 ```
 
-133 automated tests, with no network or Gemini credentials needed. Latest verified run: **133 passed**. If `pytest` cannot import the package, run `python -m pytest FactoryVoice_BuildwithGemini_NeuralForge/tests -q` from the repository root.
+143 automated tests, with no network or Gemini credentials needed. Latest verified run: **143 passed**. If `pytest` cannot import the package, run `python -m pytest FactoryVoice_BuildwithGemini_NeuralForge/tests -q` from the repository root.
 
 | Area | What is verified |
 |---|---|
@@ -445,7 +445,7 @@ backend/
   schemas.py         Request models
 database/
   init_db.py         Schema, synthetic seed data, reset
-tests/               133 pytest tests
+tests/               143 pytest tests
 gemini-api/
   main.py            FastAPI entry point, AIMS auth handoff and Gemini Live WebSocket
   gemini_live.py     Gemini Live session handler

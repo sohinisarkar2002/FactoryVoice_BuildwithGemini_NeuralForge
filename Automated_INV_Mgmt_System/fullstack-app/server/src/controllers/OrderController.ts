@@ -769,6 +769,10 @@ export class OrderController {
 
     const result = await AppDataSource.transaction(async (transaction) => {
       const repository = transaction.getRepository(Incident);
+      const manager = await transaction.getRepository(User).findOneBy({ id: req.user!.id });
+      if (!manager) {
+        return { kind: 'error' as const, status: 403, message: 'The authenticated Manager account is unavailable.' };
+      }
       const lockedIncident = await repository.findOne({
         where: { id: String(req.params.id) },
         lock: { mode: 'pessimistic_write' }
@@ -802,6 +806,10 @@ export class OrderController {
       ];
 
       await repository.save(incident);
+      await recordAudit(transaction, 'INCIDENT_MARKED_RESOLVED', 'Incident', incident.id, manager, {
+        fromStatus: lockedIncident.status,
+        toStatus: incident.status,
+      });
       return { kind: 'success' as const, incident };
     });
 
@@ -936,6 +944,18 @@ export class OrderController {
     return res.json(
       incidents.map(incident => presentIncident(incident, req.user?.id))
     );
+  }
+
+  // FactoryVoice status/history is reporter scoped. Keep this separate from the
+  // shared dashboard incident list so a voice query cannot expose another user's records.
+  static async listMyIncidents(req: AuthRequest, res: Response) {
+    const incidents = await incidentRepository.find({
+      where: { reportedBy: { id: req.user!.id } },
+      relations: { item: true, machine: true, reportedBy: true },
+      order: { createdAt: 'DESC' },
+      take: 100
+    });
+    return res.json(incidents.map(incident => presentIncident(incident, req.user?.id)));
   }
 
   static async listOpenIncidents(req: AuthRequest, res: Response) {
