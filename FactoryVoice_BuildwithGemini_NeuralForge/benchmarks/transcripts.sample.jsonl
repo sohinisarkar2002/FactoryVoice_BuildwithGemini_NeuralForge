@@ -1,0 +1,6 @@
+{"language": "English", "condition": "clean", "reference": "machine M 102 belt is slipping", "hypothesis": "machine M 102 belt is slipping"}
+{"language": "English", "condition": "noisy", "reference": "machine M 102 belt is slipping", "hypothesis": "machine M 12 belt slipping"}
+{"language": "Hindi", "condition": "clean", "reference": "मशीन एम 102 का बेल्ट फिसल रहा है", "hypothesis": "मशीन एम 102 का बेल्ट फिसल रहा है"}
+{"language": "Hindi", "condition": "noisy", "reference": "मशीन एम 102 का बेल्ट फिसल रहा है", "hypothesis": "मशीन एम 102 बेल्ट फिसल रहा"}
+{"language": "Bengali", "condition": "clean", "reference": "মেশিন এম ১০২ এর বেল্ট পিছলে যাচ্ছে", "hypothesis": "মেশিন এম ১০২ এর বেল্ট পিছলে যাচ্ছে"}
+{"language": "Bengali", "condition": "noisy", "reference": "মেশিন এম ১০২ এর বেল্ট পিছলে যাচ্ছে", "hypothesis": "মেশিন এম ১০২ বেল্ট পিছলে"}

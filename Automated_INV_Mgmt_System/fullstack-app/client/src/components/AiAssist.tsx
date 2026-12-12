@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { isAxiosError } from 'axios';
 import toast from 'react-hot-toast';
 import { Sparkles, Loader2, Send } from 'lucide-react';
@@ -309,6 +309,172 @@ export function AskFactoryVoicePanel({ token }: { token: string | null }) {
           <SourceBadge source={answer.source} notice={answer.notice} />
         </div>
       )}
+    </div>
+  );
+}
+
+// ───────────────────────────── Insights: digest, handover, suppliers, forecast, nudges ─────────────────────────────
+
+const TONE_STYLE: Record<string, string> = {
+  critical: 'bg-red-100 text-red-800', warn: 'bg-amber-100 text-amber-800', info: 'bg-blue-100 text-blue-800', good: 'bg-green-100 text-green-800'
+};
+interface InsightLine { label: string; detail: string; tone: string }
+
+function InsightList({ lines }: { lines: InsightLine[] }) {
+  return (
+    <ul className="space-y-1 text-sm">
+      {lines.map(line => (
+        <li key={line.label} className="flex items-start gap-2">
+          <span className={`mt-0.5 shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold ${TONE_STYLE[line.tone] ?? TONE_STYLE.info}`}>{line.label}</span>
+          <span className="text-gray-700">{line.detail}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Hook for read-only GET advice that the user triggers. */
+function useFetchAdvice<T>(url: string, token: string | null, failure: string) {
+  const [data, setData] = useState<T | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try {
+      const res = await api.get(url, authHeaders(token));
+      setData(res.data as T);
+    } catch (error) {
+      toast.error(errorText(error, failure));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { data, busy, run };
+}
+
+interface Digest { source: 'gemini' | 'rules'; headline: string; items: InsightLine[]; summary: string; notice: string }
+
+/** Daily digest for any role. The same text is also delivered as a DAILY_DIGEST notification when the scheduler is enabled. */
+export function DailyDigestCard({ token }: { token: string | null }) {
+  const { data, busy, run } = useFetchAdvice<Digest>('/api/ai/digest', token, 'Unable to build today\'s digest.');
+  return (
+    <div className="mb-4 rounded-md border border-violet-200 bg-violet-50/50 p-3">
+      <AiButton busy={busy} onClick={run}>Today's digest</AiButton>
+      {data && (
+        <div className="mt-3 space-y-2">
+          <p className="text-sm font-semibold text-gray-800">{data.headline}</p>
+          <p className="text-sm text-gray-700">{data.summary}</p>
+          <InsightList lines={data.items} />
+          <SourceBadge source={data.source} notice={data.notice} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface Handover { source: 'gemini' | 'rules'; priorities: InsightLine[]; summary: string; notice: string }
+
+/** Manager shift handover across incidents, counts, returns and orders. */
+export function ShiftHandoverPanel({ token }: { token: string | null }) {
+  const { data, busy, run } = useFetchAdvice<Handover>('/api/ai/handover', token, 'Unable to build the handover brief.');
+  return (
+    <div className="mb-4 rounded-md border border-violet-200 bg-violet-50/50 p-3">
+      <AiButton busy={busy} onClick={run}>Shift handover brief</AiButton>
+      {data && (
+        <div className="mt-3 space-y-2">
+          <p className="text-sm text-gray-700">{data.summary}</p>
+          <InsightList lines={data.priorities} />
+          <SourceBadge source={data.source} notice={data.notice} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface SupplierRow { id: string; name: string; reliability: string; flags: string[]; narrative: string; fillRatePct: number | null; posOpen: number; atRiskItems: number }
+interface SupplierResult { source: 'gemini' | 'rules'; suppliers: SupplierRow[]; overall: string; notice: string }
+const RELIABILITY_STYLE: Record<string, string> = {
+  GOOD: 'bg-green-100 text-green-800', WATCH: 'bg-amber-100 text-amber-800', POOR: 'bg-red-100 text-red-800', NO_HISTORY: 'bg-gray-100 text-gray-600'
+};
+
+/** Admin supplier reliability review. Ratings are computed in code from PO history. */
+export function SupplierInsightsPanel({ token }: { token: string | null }) {
+  const { data, busy, run } = useFetchAdvice<SupplierResult>('/api/ai/suppliers/insights', token, 'Unable to review suppliers.');
+  return (
+    <div className="mb-4 rounded-md border border-violet-200 bg-violet-50/50 p-3">
+      <AiButton busy={busy} onClick={run}>Review suppliers</AiButton>
+      {data && (
+        <div className="mt-3 space-y-3">
+          <p className="text-sm text-gray-700">{data.overall}</p>
+          {data.suppliers.map(supplier => (
+            <div key={supplier.id} className="rounded border border-gray-200 bg-white p-2 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-gray-800">{supplier.name}</span>
+                <span className={`rounded px-1.5 py-0.5 text-[11px] font-bold ${RELIABILITY_STYLE[supplier.reliability] ?? RELIABILITY_STYLE.NO_HISTORY}`}>{supplier.reliability.replace('_', ' ')}</span>
+                {supplier.fillRatePct !== null && <span className="text-xs text-gray-500">fill rate {supplier.fillRatePct}%</span>}
+              </div>
+              {supplier.narrative && <p className="mt-1 text-gray-700">{supplier.narrative}</p>}
+              {supplier.flags.length > 0 && <ul className="mt-1 list-disc pl-5 text-xs text-gray-600">{supplier.flags.map(flag => <li key={flag}>{flag}</li>)}</ul>}
+            </div>
+          ))}
+          <SourceBadge source={data.source} notice={data.notice} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface ForecastResult {
+  source: 'gemini' | 'rules'; risk: string; trend: string; daysRemaining: number | null; stockOutDate: string | null;
+  reorderByDate: string | null; recommendedQty: number; signals: string[]; explanation: string; notice: string;
+}
+const RISK_STYLE: Record<string, string> = { NONE: 'text-green-700', LOW: 'text-green-700', MEDIUM: 'text-amber-700', HIGH: 'text-red-700' };
+
+/** Explains one item's demand forecast. Dates and quantities come from code, not the model. */
+export function ForecastInsightBox({ itemId, token }: { itemId: string; token: string | null }) {
+  const { data, busy, run } = useFetchAdvice<ForecastResult>(`/api/ai/items/${itemId}/forecast-insight`, token, 'Unable to analyse this forecast.');
+  return (
+    <div className="mt-2 rounded-md border border-violet-200 bg-violet-50/50 p-3">
+      <AiButton busy={busy} onClick={run}>Explain this forecast</AiButton>
+      {data && (
+        <div className="mt-3 space-y-2 text-sm">
+          <p className="text-gray-700">
+            <span className={`font-bold ${RISK_STYLE[data.risk] ?? ''}`}>{data.risk} risk, demand {data.trend.toLowerCase().replace('_', ' ')}. </span>
+            {data.explanation}
+          </p>
+          <p className="text-xs text-gray-600">
+            {data.daysRemaining !== null && <>Cover: {data.daysRemaining} day(s). </>}
+            {data.stockOutDate && <>Stock-out about {data.stockOutDate}. </>}
+            {data.reorderByDate && <>Reorder by {data.reorderByDate}. </>}
+            {data.recommendedQty > 0 && <>Suggested quantity {data.recommendedQty}.</>}
+          </p>
+          <ul className="list-disc pl-5 text-xs text-gray-600">{data.signals.map(signal => <li key={signal}>{signal}</li>)}</ul>
+          <SourceBadge source={data.source} notice={data.notice} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface NudgeResult { source: 'gemini' | 'rules'; nudges: { kind: string; id: string; title: string; detail: string; priority: string }[]; summary: string; notice: string }
+
+/** Operator banner: items waiting on the operator, such as confirming a manager-resolved incident. Loads on mount. */
+export function OperatorNudgeBanner({ token, language = 'English', onOpenIncidents }: { token: string | null; language?: string; onOpenIncidents?: () => void }) {
+  const [data, setData] = useState<NudgeResult | null>(null);
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    api.get(`/api/ai/my-nudges?language=${encodeURIComponent(language)}`, authHeaders(token))
+      .then(res => { if (active) setData(res.data as NudgeResult); })
+      .catch(() => { /* advisory only; stay silent */ });
+    return () => { active = false; };
+  }, [token, language]);
+  if (!data || data.nudges.length === 0) return null;
+  return (
+    <div className="mb-4 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm">
+      <p className="font-semibold text-amber-900">{data.summary}</p>
+      <ul className="mt-1 list-disc pl-5 text-amber-900">{data.nudges.map(nudge => <li key={`${nudge.kind}-${nudge.id}`}>{nudge.title}: {nudge.detail}</li>)}</ul>
+      {onOpenIncidents && <button type="button" onClick={onOpenIncidents} className="mt-2 text-xs font-semibold text-amber-800 underline">Review now</button>}
+      <SourceBadge source={data.source} notice={data.notice} />
     </div>
   );
 }

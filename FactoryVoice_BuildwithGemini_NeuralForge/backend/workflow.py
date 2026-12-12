@@ -579,6 +579,11 @@ def aims_tool_declarations() -> list[dict]:
             "parameters": {"type": "OBJECT", "properties": {}},
         },
         {
+            "name": "get_my_pending_confirmations",
+            "description": "Read-only list of the signed-in Viewer's incidents that a Manager marked resolved and that still need the Viewer's confirmation in AIMS. Call it at the start of a session. The Viewer confirms on screen in AIMS; this tool never confirms anything.",
+            "parameters": {"type": "OBJECT", "properties": {}},
+        },
+        {
             "name": "get_my_return_requests",
             "description": "Read-only status of defective-item return requests submitted by the signed-in Viewer.",
             "parameters": {"type": "OBJECT", "properties": {}},
@@ -702,6 +707,24 @@ def aims_manager_tool_declarations() -> list[dict]:
          "parameters": {"type": "OBJECT", "properties": {"incident_id": {"type": "STRING"}, "resolution_note": {"type": "STRING"}}, "required": ["incident_id", "resolution_note"]}},
         {"name": "confirm_incident_resolution", "description": "Apply the exact prepared resolution only after fresh explicit operator confirmation.",
          "parameters": {"type": "OBJECT", "properties": {"proposal_id": {"type": "STRING"}, "operator_confirmation_quote": {"type": "STRING"}}, "required": ["proposal_id", "operator_confirmation_quote"]}},
+        {"name": "get_shift_handover", "description": "Read-only shift handover: open incidents, pending cycle counts, pending returns and orders awaiting the manager, with ranked priorities. Counts are computed by AIMS; narrate them without adding numbers.",
+         "parameters": {"type": "OBJECT", "properties": {}}},
+        {"name": "list_pending_cycle_counts", "description": "Read-only list of cycle counts waiting for manager review, largest variance first.",
+         "parameters": {"type": "OBJECT", "properties": {"limit": {"type": "INTEGER"}}}},
+        {"name": "prepare_cycle_count_review", "description": "Prepare approval or rejection of one submitted cycle count by exact UUID. Does not write. Approving applies the variance to stock.",
+         "parameters": {"type": "OBJECT", "properties": {
+             "count_id": {"type": "STRING"}, "decision": {"type": "STRING", "enum": ["APPROVED", "REJECTED"]},
+             "review_note": {"type": "STRING"}}, "required": ["count_id", "decision"]}},
+        {"name": "confirm_cycle_count_review", "description": "Apply the exact prepared cycle count review only after fresh explicit operator confirmation.",
+         "parameters": {"type": "OBJECT", "properties": {"proposal_id": {"type": "STRING"}, "operator_confirmation_quote": {"type": "STRING"}}, "required": ["proposal_id", "operator_confirmation_quote"]}},
+        {"name": "list_pending_returns", "description": "Read-only list of defective-item returns waiting for inspection.",
+         "parameters": {"type": "OBJECT", "properties": {"limit": {"type": "INTEGER"}}}},
+        {"name": "prepare_return_resolution", "description": "Prepare the inspection outcome of one pending return by exact UUID. Does not write. RESTOCKED adds the units back to stock; DAMAGED_SCRAPPED does not.",
+         "parameters": {"type": "OBJECT", "properties": {
+             "return_id": {"type": "STRING"}, "outcome": {"type": "STRING", "enum": ["RESTOCKED", "DAMAGED_SCRAPPED"]},
+             "resolution_note": {"type": "STRING"}}, "required": ["return_id", "outcome"]}},
+        {"name": "confirm_return_resolution", "description": "Apply the exact prepared return outcome only after fresh explicit operator confirmation.",
+         "parameters": {"type": "OBJECT", "properties": {"proposal_id": {"type": "STRING"}, "operator_confirmation_quote": {"type": "STRING"}}, "required": ["proposal_id", "operator_confirmation_quote"]}},
     ]
 
 
@@ -724,7 +747,105 @@ class AimsManagerWorkflowSession(WorkflowSession):
         if self.pending_resolution and not self.pending_resolution.get("readback_delivered"):
             self.pending_resolution["readback_delivered"] = True
             self._utterances_at_proposal = self.user_utterances
+            self._transcript_since_proposal = ""
         super().note_assistant_turn_complete()
+
+    def _adapter_call(self, name: str, *args, **kwargs) -> dict:
+        method = getattr(self.adapter, name, None)
+        if method is None:
+            return {"status": "ERROR", "message": "This AIMS capability is unavailable."}
+        return method(*args, **kwargs)
+
+    def _open_proposal(self, kind: str, fields: dict, readback: str) -> dict:
+        proposal_id = uuid.uuid4().hex
+        self.pending_resolution = {"proposal_id": proposal_id, "kind": kind, **fields,
+                                  "readback_delivered": False, "readback": readback, "result": None}
+        self._utterances_at_proposal = self.user_utterances
+        self._transcript_since_proposal = ""
+        self.state = "AWAITING_CONFIRMATION"
+        return {"status": "PROPOSED", "proposal_id": proposal_id, "readback_text": readback}
+
+    def _confirm_pending(self, kind: str, proposal_id: str, via_ui: bool, apply) -> dict:
+        """Shared guards for every manager write: exact proposal, delivered
+        read-back, then a fresh affirmative operator utterance (or UI button)."""
+        proposal = self.pending_resolution
+        if proposal_id in self._resolution_cache:
+            return self._resolution_cache[proposal_id]
+        if not proposal or proposal.get("proposal_id") != proposal_id or proposal.get("kind") != kind:
+            return {"status": "BLOCKED", "message": "No matching pending AIMS proposal."}
+        if not proposal.get("readback_delivered"):
+            return {"status": "BLOCKED", "message": "Wait until the AIMS read-back finishes."}
+        if not via_ui and self.user_utterances <= self._utterances_at_proposal:
+            return {"status": "BLOCKED", "message": "A new operator confirmation after the read-back is required."}
+        # Never trust the model-supplied quote as proof of confirmation. Use only
+        # the operator transcript captured by this session's receive loop.
+        if not via_ui and classify_confirmation(self._transcript_since_proposal) != "YES":
+            return {"status": "BLOCKED", "message": "Confirmation was not clearly affirmative."}
+        result = apply(proposal)
+        if result.get("status") in ("UPDATED", "ALREADY_PROCESSED"):
+            self._resolution_cache[proposal_id] = result
+            proposal["result"] = result
+            proposal["confirmed"] = True
+            self.state = "COMPLETED"
+        return result
+
+    def get_shift_handover(self, **_) -> dict:
+        return self._adapter_call("get_handover_brief")
+
+    def list_pending_cycle_counts(self, limit: int = 20, **_) -> dict:
+        return self._adapter_call("get_pending_cycle_counts", limit)
+
+    def list_pending_returns(self, limit: int = 20, **_) -> dict:
+        return self._adapter_call("get_pending_returns", limit)
+
+    def prepare_cycle_count_review(self, count_id: str = "", decision: str = "", review_note: str = "", **_) -> dict:
+        verdict = str(decision or "").strip().upper()
+        if not count_id or verdict not in ("APPROVED", "REJECTED"):
+            return {"status": "VALIDATION_ERROR", "message": "Provide the exact cycle count ID and APPROVED or REJECTED."}
+        found = self._adapter_call("get_cycle_count", count_id)
+        if found.get("status") != "OK":
+            return found
+        count = found["record"]
+        if count.get("status") != "SUBMITTED":
+            return {"status": "BLOCKED", "message": "This cycle count was already reviewed."}
+        note = " ".join(str(review_note or "").split()) or f"{verdict.capitalize()} by manager via FactoryVoice."
+        variance = count.get("variance") or 0
+        if verdict == "APPROVED":
+            effect = (f"Stock for {count.get('sku')} will change by {variance:+d} to match the physical count of {count.get('physical_count')}."
+                      if variance else "The count matches the system, so stock will not change.")
+        else:
+            effect = "Stock will not change."
+        readback = (f"{verdict.capitalize()} cycle count for {count.get('sku')}: system {count.get('system_count')}, "
+                    f"physical {count.get('physical_count')}, variance {variance:+d}. {effect} Note: {note}.")
+        return self._open_proposal("cycle_count", {"count_id": count_id, "decision": verdict, "review_note": note}, readback)
+
+    def confirm_cycle_count_review(self, proposal_id: str = "", operator_confirmation_quote: str = "", via_ui: bool = False, **_) -> dict:
+        return self._confirm_pending(
+            "cycle_count", proposal_id, via_ui,
+            lambda p: self._adapter_call("review_cycle_count", p["count_id"], p["decision"], p["review_note"]),
+        )
+
+    def prepare_return_resolution(self, return_id: str = "", outcome: str = "", resolution_note: str = "", **_) -> dict:
+        result_status = str(outcome or "").strip().upper()
+        if not return_id or result_status not in ("RESTOCKED", "DAMAGED_SCRAPPED"):
+            return {"status": "VALIDATION_ERROR", "message": "Provide the exact return ID and RESTOCKED or DAMAGED_SCRAPPED."}
+        found = self._adapter_call("get_return", return_id)
+        if found.get("status") != "OK":
+            return found
+        rma = found["record"]
+        if rma.get("status") != "PENDING_INSPECTION":
+            return {"status": "BLOCKED", "message": "This return was already resolved."}
+        note = " ".join(str(resolution_note or "").split()) or f"Marked {result_status.replace('_', ' ').lower()} by manager via FactoryVoice."
+        effect = (f"{rma.get('quantity')} unit(s) will be added back to stock." if result_status == "RESTOCKED"
+                  else "The units will be written off and stock will not change.")
+        readback = f"Resolve the return of {rma.get('quantity')} x {rma.get('sku')} as {result_status.replace('_', ' ').lower()}. {effect} Note: {note}."
+        return self._open_proposal("return", {"return_id": return_id, "outcome": result_status, "resolution_note": note}, readback)
+
+    def confirm_return_resolution(self, proposal_id: str = "", operator_confirmation_quote: str = "", via_ui: bool = False, **_) -> dict:
+        return self._confirm_pending(
+            "return", proposal_id, via_ui,
+            lambda p: self._adapter_call("resolve_return", p["return_id"], p["outcome"], p["resolution_note"]),
+        )
 
     def query_manager_incidents(self, **filters) -> dict:
         return self.adapter.get_manager_incidents(**filters)
@@ -744,42 +865,25 @@ class AimsManagerWorkflowSession(WorkflowSession):
         incident = result["incident"]
         if incident.get("status") in ("RESOLVED", "AWAITING_VIEWER_CONFIRMATION"):
             return {"status": "BLOCKED", "message": "AIMS incident is already resolved or awaiting reporter confirmation."}
-        proposal_id = uuid.uuid4().hex
         clean_note = " ".join(str(resolution_note).split())
         readback = f"Mark AIMS incident {incident_id} as addressed with this note: {clean_note}. AIMS will await the reporter's confirmation. No inventory or purchase order will be changed."
-        self.pending_resolution = {"proposal_id": proposal_id, "incident_id": incident_id,
-                                  "resolution_note": clean_note, "readback_delivered": False,
-                                  "readback": readback, "result": None}
-        self._utterances_at_proposal = self.user_utterances
-        self.state = "AWAITING_CONFIRMATION"
-        return {"status": "PROPOSED", "proposal_id": proposal_id, "readback_text": readback}
+        return self._open_proposal("incident", {"incident_id": incident_id, "resolution_note": clean_note}, readback)
 
     def confirm_incident_resolution(self, proposal_id: str = "", operator_confirmation_quote: str = "", via_ui: bool = False, **_) -> dict:
-        proposal = self.pending_resolution
-        if proposal_id in self._resolution_cache:
-            return self._resolution_cache[proposal_id]
-        if not proposal or proposal.get("proposal_id") != proposal_id:
-            return {"status": "BLOCKED", "message": "No matching pending AIMS resolution proposal."}
-        if not proposal.get("readback_delivered"):
-            return {"status": "BLOCKED", "message": "Wait until the AIMS resolution read-back finishes."}
-        if not via_ui and self.user_utterances <= self._utterances_at_proposal:
-            return {"status": "BLOCKED", "message": "A new operator confirmation after the read-back is required."}
-        # Never trust the model-supplied quote as proof of confirmation. Use only
-        # the operator transcript captured by this session's receive loop.
-        if not via_ui and classify_confirmation(self._transcript_since_proposal) != "YES":
-            return {"status": "BLOCKED", "message": "Confirmation was not clearly affirmative."}
-        result = self.adapter.resolve_manager_incident(proposal["incident_id"], proposal["resolution_note"])
-        if result.get("status") in ("UPDATED", "ALREADY_PROCESSED"):
-            self._resolution_cache[proposal_id] = result
-            proposal["result"] = result
-            proposal["confirmed"] = True
-            self.state = "COMPLETED"
-        return result
+        return self._confirm_pending(
+            "incident", proposal_id, via_ui,
+            lambda p: self.adapter.resolve_manager_incident(p["incident_id"], p["resolution_note"]),
+        )
 
     def ui_confirm(self) -> dict:
         if not self.pending_resolution:
             return {"status": "BLOCKED", "message": "Nothing to confirm."}
-        return self.confirm_incident_resolution(self.pending_resolution["proposal_id"], via_ui=True)
+        confirm = {
+            "incident": self.confirm_incident_resolution,
+            "cycle_count": self.confirm_cycle_count_review,
+            "return": self.confirm_return_resolution,
+        }[self.pending_resolution["kind"]]
+        return confirm(self.pending_resolution["proposal_id"], via_ui=True)
 
     def ui_reject(self) -> dict:
         if not self.pending_resolution:
@@ -793,7 +897,14 @@ class AimsManagerWorkflowSession(WorkflowSession):
                 "get_manager_incident_details": self.get_manager_incident_details,
                 "lookup_inventory_stock": self.lookup_inventory_stock,
                 "prepare_incident_resolution": self.prepare_incident_resolution,
-                "confirm_incident_resolution": self.confirm_incident_resolution}
+                "confirm_incident_resolution": self.confirm_incident_resolution,
+                "get_shift_handover": self.get_shift_handover,
+                "list_pending_cycle_counts": self.list_pending_cycle_counts,
+                "prepare_cycle_count_review": self.prepare_cycle_count_review,
+                "confirm_cycle_count_review": self.confirm_cycle_count_review,
+                "list_pending_returns": self.list_pending_returns,
+                "prepare_return_resolution": self.prepare_return_resolution,
+                "confirm_return_resolution": self.confirm_return_resolution}
 
     def snapshot(self) -> dict:
         snapshot = super().snapshot()
@@ -1029,6 +1140,12 @@ class AimsWorkflowSession(WorkflowSession):
             return {"status": "ERROR", "message": "Incident history is unavailable."}
         return lookup()
 
+    def get_my_pending_confirmations(self, **_) -> dict:
+        lookup = getattr(self.adapter, "get_my_pending_confirmations", None)
+        if lookup is None:
+            return {"status": "ERROR", "message": "Pending confirmations are unavailable."}
+        return lookup()
+
     def get_my_return_requests(self, **_) -> dict:
         lookup = getattr(self.adapter, "get_my_return_requests", None)
         if lookup is None:
@@ -1050,6 +1167,7 @@ class AimsWorkflowSession(WorkflowSession):
         return {
             "lookup_inventory_stock": self.lookup_inventory_stock,
             "get_my_incident_history": self.get_my_incident_history,
+            "get_my_pending_confirmations": self.get_my_pending_confirmations,
             "get_my_return_requests": self.get_my_return_requests,
             "search_site_procedure": self.search_site_procedure,
             "summarize_incident_history": self.summarize_incident_history,

@@ -81,6 +81,8 @@ class AimsAdapter(CmmsAdapter):
             },
         )
         self._owns_client = client is None
+        # AIMS user id from /api/auth/me; used only as a session-resume key.
+        self.user_id: str | None = None
 
         # Maps verified machine codes to authoritative AIMS machine records.
         self._verified_machines: dict[str, dict] = {}
@@ -96,6 +98,7 @@ class AimsAdapter(CmmsAdapter):
             user = response.json()
             if not isinstance(user, dict) or user.get("role") != self.expected_role:
                 return {"status": "ERROR", "message": "AIMS account role is not authorized for this FactoryVoice workflow."}
+            self.user_id = str(user["id"]) if user.get("id") else None
             return {"status": "OK", "role": user["role"]}
         except (httpx.HTTPError, ValueError) as exc:
             # Do not pass transport details, URLs, or upstream response content
@@ -320,6 +323,23 @@ class AimsAdapter(CmmsAdapter):
                 for row in incidents if isinstance(row, dict)
             ],
         }
+
+    def get_my_pending_confirmations(self) -> dict:
+        """Incidents the Manager marked resolved that this viewer must confirm."""
+        mine = self.get_my_incidents()
+        if mine.get("status") != "OK":
+            return mine
+        pending = [
+            {
+                "id": row["id"],
+                "target": row["target"],
+                "incident_type": row["incident_type"],
+                "created_at": row["created_at"],
+            }
+            for row in mine["incidents"]
+            if row.get("status") == "AWAITING_VIEWER_CONFIRMATION"
+        ]
+        return {"status": "OK", "pending_count": len(pending), "pending_confirmations": pending}
 
     def get_my_return_requests(self) -> dict:
         result = self._request("GET", "/api/rma")
@@ -936,6 +956,141 @@ class AimsAdapter(CmmsAdapter):
         if not data.get("id"):
             return {"status": "ERROR", "message": "AIMS did not confirm the incident resolution update."}
         return {"status": "UPDATED", "incident": self._manager_incident_view(data)}
+
+    # ------------------------------------------------ manager: counts / returns / handover
+
+    _UUID_RE = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+    @staticmethod
+    def _rows(data) -> list[dict]:
+        rows = data.get("items", []) if isinstance(data, dict) else []
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+    @staticmethod
+    def _cycle_count_view(row: dict) -> dict:
+        item = row.get("item") or {}
+        return {
+            "id": row.get("id"),
+            "status": row.get("status"),
+            "sku": item.get("sku"),
+            "item_name": item.get("name"),
+            "system_count": row.get("systemCount"),
+            "physical_count": row.get("physicalCount"),
+            "variance": row.get("variance"),
+            "notes": row.get("notes"),
+            "review_note": row.get("reviewNote"),
+            "created_at": row.get("createdAt"),
+        }
+
+    @staticmethod
+    def _return_view(row: dict) -> dict:
+        item = row.get("item") or {}
+        return {
+            "id": row.get("id"),
+            "status": row.get("status"),
+            "sku": item.get("sku"),
+            "item_name": item.get("name"),
+            "quantity": row.get("quantity"),
+            "reason": row.get("reason"),
+            "resolution_note": row.get("resolutionNote"),
+            "created_at": row.get("createdAt"),
+        }
+
+    def _find_record(self, path: str, record_id: str, label: str, view) -> dict:
+        value = str(record_id or "").strip()
+        if not self._UUID_RE.fullmatch(value):
+            return {"status": "VALIDATION_ERROR", "message": f"Provide the exact AIMS {label} UUID."}
+        result = self._request("GET", path)
+        if result["error"]:
+            return {"status": "ERROR", "message": result["error"]}
+        for row in self._rows(result["data"]):
+            if str(row.get("id", "")).casefold() == value.casefold():
+                return {"status": "OK", "record": view(row)}
+        return {"status": "NOT_FOUND", "message": f"The {label} was not found in AIMS records available to this Manager."}
+
+    def get_cycle_count(self, count_id: str) -> dict:
+        return self._find_record("/api/cycle-counts", count_id, "cycle count", self._cycle_count_view)
+
+    def get_return(self, return_id: str) -> dict:
+        return self._find_record("/api/rma", return_id, "return", self._return_view)
+
+    def get_pending_cycle_counts(self, limit: int = 20) -> dict:
+        result = self._request("GET", "/api/cycle-counts")
+        if result["error"]:
+            return {"status": "ERROR", "message": result["error"]}
+        pending = [self._cycle_count_view(r) for r in self._rows(result["data"]) if r.get("status") == "SUBMITTED"]
+        pending.sort(key=lambda r: abs(r.get("variance") or 0), reverse=True)
+        limit = max(1, min(limit if isinstance(limit, int) and not isinstance(limit, bool) else 20, 50))
+        return {"status": "OK", "pending_count": len(pending), "cycle_counts": pending[:limit], "truncated": len(pending) > limit}
+
+    def get_pending_returns(self, limit: int = 20) -> dict:
+        result = self._request("GET", "/api/rma")
+        if result["error"]:
+            return {"status": "ERROR", "message": result["error"]}
+        pending = [self._return_view(r) for r in self._rows(result["data"]) if r.get("status") == "PENDING_INSPECTION"]
+        limit = max(1, min(limit if isinstance(limit, int) and not isinstance(limit, bool) else 20, 50))
+        return {"status": "OK", "pending_count": len(pending), "returns": pending[:limit], "truncated": len(pending) > limit}
+
+    def review_cycle_count(self, count_id: str, decision: str, review_note: str) -> dict:
+        value = str(count_id or "").strip()
+        verdict = str(decision or "").strip().upper()
+        note = " ".join(str(review_note or "").split())
+        if not self._UUID_RE.fullmatch(value):
+            return {"status": "VALIDATION_ERROR", "message": "Provide the exact AIMS cycle count UUID."}
+        if verdict not in ("APPROVED", "REJECTED"):
+            return {"status": "VALIDATION_ERROR", "message": "Decision must be APPROVED or REJECTED."}
+        if not note or len(note) > 1000:
+            return {"status": "VALIDATION_ERROR", "message": "Review note must contain 1 to 1000 characters."}
+        response = self._request(
+            "PATCH",
+            f"/api/cycle-counts/{quote(value, safe='')}/review",
+            json={"decision": verdict, "reviewNote": note},
+        )
+        if response["error"]:
+            if response["http_status"] == 409:
+                return {"status": "ALREADY_PROCESSED", "message": "This cycle count was already reviewed."}
+            return {"status": "ERROR", "message": response["error"]}
+        data = response["data"]
+        if not data.get("id"):
+            return {"status": "ERROR", "message": "AIMS did not confirm the cycle count review."}
+        return {"status": "UPDATED", "cycle_count": self._cycle_count_view(data)}
+
+    def resolve_return(self, return_id: str, outcome: str, resolution_note: str) -> dict:
+        value = str(return_id or "").strip()
+        result_status = str(outcome or "").strip().upper()
+        note = " ".join(str(resolution_note or "").split())
+        if not self._UUID_RE.fullmatch(value):
+            return {"status": "VALIDATION_ERROR", "message": "Provide the exact AIMS return UUID."}
+        if result_status not in ("RESTOCKED", "DAMAGED_SCRAPPED"):
+            return {"status": "VALIDATION_ERROR", "message": "Outcome must be RESTOCKED or DAMAGED_SCRAPPED."}
+        if not note or len(note) > 1000:
+            return {"status": "VALIDATION_ERROR", "message": "Resolution note must contain 1 to 1000 characters."}
+        response = self._request(
+            "PATCH",
+            f"/api/rma/{quote(value, safe='')}/resolve",
+            json={"status": result_status, "resolutionNote": note},
+        )
+        if response["error"]:
+            if response["http_status"] == 409:
+                return {"status": "ALREADY_PROCESSED", "message": "This return was already resolved."}
+            return {"status": "ERROR", "message": response["error"]}
+        data = response["data"]
+        if not data.get("id"):
+            return {"status": "ERROR", "message": "AIMS did not confirm the return resolution."}
+        return {"status": "UPDATED", "return": self._return_view(data)}
+
+    def get_handover_brief(self) -> dict:
+        # narrative=false: facts and priorities only, no second model call.
+        result = self._request("GET", "/api/ai/handover", params={"narrative": "false"})
+        if result["error"]:
+            return {"status": "ERROR", "message": result["error"]}
+        data = result["data"]
+        return {
+            "status": "OK",
+            "summary": data.get("summary"),
+            "priorities": data.get("priorities") or [],
+            "facts": data.get("facts") or {},
+        }
 
     # ------------------------------------------------ proposal
 

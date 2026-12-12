@@ -63,6 +63,7 @@ export default function NotificationBell({ token }: Props) {
   const unread = notifications.filter(n => !n.read).length;
 
   const typeIcon: Record<string, string> = {
+    DAILY_DIGEST: '🗒️',
     LOW_STOCK: '🔴',
     ORDER_APPROVED: '✅',
     ORDER_RELEASED: '📦',

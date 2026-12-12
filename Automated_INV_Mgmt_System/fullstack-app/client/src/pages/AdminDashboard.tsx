@@ -16,7 +16,7 @@ import {
 import InventoryMetrics from '../components/InventoryMetrics';
 import NotificationBell from '../components/NotificationBell';
 import { useDashboardRealtime } from '../hooks/useDashboardRealtime';
-import { AskFactoryVoicePanel, PoSuggestionsPanel, QuarantineFixBox } from '../components/AiAssist';
+import { AskFactoryVoicePanel, DailyDigestCard, ForecastInsightBox, PoSuggestionsPanel, QuarantineFixBox, SupplierInsightsPanel } from '../components/AiAssist';
 
 interface Item {
   id: string;
@@ -770,6 +770,7 @@ export default function AdminDashboard() {
         {/* ── Main Content ── */}
         <div className="dashboard-content">
         <main className="max-w-6xl mx-auto py-6 px-6">
+          <DailyDigestCard token={token} />
         <div>
 
           {/* ===== TAB 1: INVENTORY ===== */}
@@ -1025,6 +1026,7 @@ export default function AdminDashboard() {
                                       </p>
                                     )
                                   ) : <p className="text-gray-300 text-xs">Loading…</p>}
+                                  <ForecastInsightBox itemId={item.id} token={token} />
                                 </div>
                               </div>
                             </td>
@@ -1181,6 +1183,7 @@ export default function AdminDashboard() {
           {/* ===== TAB 4: SUPPLIERS & PURCHASE ORDERS ===== */}
           {activeTab === 'suppliers' && (
             <div className="space-y-8">
+              <SupplierInsightsPanel token={token} />
               {/* Suppliers section */}
               <div className="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
                 <div className="flex items-center justify-between mb-4">

@@ -16,6 +16,14 @@ import {
   validateCorrectedOrder
 } from '../services/aiAdvisor';
 import { askFactoryVoice } from '../services/aiAsk';
+import {
+  dailyDigest,
+  forecastInsight,
+  managerHandoverBrief,
+  operatorNudges,
+  pickDigestRole,
+  supplierInsights
+} from '../services/aiInsights';
 import { recordAudit } from '../services/auditLog';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -110,6 +118,44 @@ export class AiController {
       });
       return res.json({ success: true, message: 'Corrected file re-queued for ingestion; it will appear in EDI Approvals.' });
     } catch (error) { return failure(res, error, 'apply the quarantine fix'); }
+  }
+
+  // Manager (and Admin): shift handover across incidents, counts, returns and orders.
+  static async handover(req: AuthRequest, res: Response) {
+    try {
+      return res.json(await managerHandoverBrief(req.query.narrative !== 'false'));
+    } catch (error) { return failure(res, error, 'build the handover brief'); }
+  }
+
+  // Admin and Manager: AI reading of the 30-day forecast for one item.
+  static async forecastInsight(req: AuthRequest, res: Response) {
+    if (!UUID.test(idParam(req))) return res.status(400).json({ message: 'Invalid item id.' });
+    try {
+      const insight = await forecastInsight(idParam(req));
+      return insight ? res.json(insight) : res.status(404).json({ message: 'Item not found.' });
+    } catch (error) { return failure(res, error, 'analyse the forecast'); }
+  }
+
+  static async supplierInsights(_req: AuthRequest, res: Response) {
+    try {
+      return res.json(await supplierInsights());
+    } catch (error) { return failure(res, error, 'analyse suppliers'); }
+  }
+
+  // Viewer: what is waiting for this operator (e.g. a resolution that needs their confirmation).
+  static async myNudges(req: AuthRequest, res: Response) {
+    try {
+      const language = typeof req.query.language === 'string' ? req.query.language : 'English';
+      return res.json(await operatorNudges(req.user!.id, language));
+    } catch (error) { return failure(res, error, 'load your updates'); }
+  }
+
+  // Any role: the daily digest for the caller's own role.
+  static async digest(req: AuthRequest, res: Response) {
+    try {
+      const language = typeof req.query.language === 'string' ? req.query.language : 'English';
+      return res.json(await dailyDigest(pickDigestRole(req.user!.role), req.user!.id, language));
+    } catch (error) { return failure(res, error, 'build the daily digest'); }
   }
 
   static async ask(req: AuthRequest, res: Response) {

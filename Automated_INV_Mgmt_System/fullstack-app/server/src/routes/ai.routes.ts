@@ -16,7 +16,14 @@ aiRoutes.post('/incidents/:id/triage', authorizeRole(['ADMIN', 'MANAGER']), AiCo
 aiRoutes.post('/cycle-counts/:id/advice', authorizeRole(['ADMIN', 'MANAGER']), AiController.cycleCountAdvice);
 aiRoutes.post('/rma/:id/advice', authorizeRole(['ADMIN', 'MANAGER']), AiController.rmaAdvice);
 
+// Role insights. All advisory and read-only.
+aiRoutes.get('/handover', authorizeRole(['ADMIN', 'MANAGER']), AiController.handover);
+aiRoutes.get('/items/:id/forecast-insight', authorizeRole(['ADMIN', 'MANAGER']), AiController.forecastInsight);
+aiRoutes.get('/my-nudges', authorizeRole(['VIEWER']), AiController.myNudges);
+aiRoutes.get('/digest', authorizeRole(['ADMIN', 'MANAGER', 'VIEWER']), AiController.digest);
+
 // Admin only.
+aiRoutes.get('/suppliers/insights', authorizeRole(['ADMIN']), AiController.supplierInsights);
 aiRoutes.get('/purchase-orders/suggestions', authorizeRole(['ADMIN']), AiController.purchaseOrderSuggestions);
 aiRoutes.post('/quarantine/:id/fix', authorizeRole(['ADMIN']), AiController.quarantineFix);
 aiRoutes.post('/quarantine/:id/apply', authorizeRole(['ADMIN']), AiController.applyQuarantineFix);

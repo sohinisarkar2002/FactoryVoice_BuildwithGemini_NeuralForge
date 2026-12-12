@@ -443,7 +443,21 @@ For AIMS database settings and migrations, refer to the AIMS server documentatio
 
 FactoryVoice includes automated Python tests covering workflow and adapter behavior.
 
-The latest full test run reported **143 passing Python tests**. The AIMS server adds 17 AI unit tests plus database-gated integration tests.
+The latest full test run reported **170 passing Python tests**. The AIMS server's AI suites (`ai.test.ts`, `aiInsights.test.ts`) add 36 tests plus database-gated integration tests.
+
+### New in this iteration (all advisory; Gemini never writes on its own)
+
+| Role | Feature | Where |
+|---|---|---|
+| Viewer | Nudge banner and voice greeting when a manager marked an incident resolved and it needs the operator's confirmation | `GET /api/ai/my-nudges`, voice tool `get_my_pending_confirmations` |
+| Manager | Voice propose, read back, confirm flow for cycle count review and return (RMA) inspection | voice tools `prepare_/confirm_cycle_count_review`, `prepare_/confirm_return_resolution` |
+| Manager | Shift handover brief (incidents, counts, returns, orders) in the dashboard and by voice | `GET /api/ai/handover`, voice tool `get_shift_handover` |
+| Admin | Supplier reliability review and per-item forecast explanation | `GET /api/ai/suppliers/insights`, `GET /api/ai/items/:id/forecast-insight` |
+| All | Daily digest per role, shown on each dashboard and optionally delivered as a `DAILY_DIGEST` notification | `GET /api/ai/digest`, env `DAILY_DIGEST_HOUR` (0-23, off when unset) |
+
+Numbers, ratings and dates are computed in code; Gemini only narrates, and every feature falls back to a rule-based answer when Gemini is unavailable.
+
+Benchmark (multilingual confirmation accuracy, noise robustness, latency): `python -m benchmarks.run` from `FactoryVoice_BuildwithGemini_NeuralForge/`. See that README.
 
 Run the tests from the repository root (the tests import the package by its full name):
 
@@ -480,7 +494,7 @@ Current limitations include:
 - Team-reported manual multilingual voice testing is not a repeatable benchmark with published per-language, noise or end-to-end latency results.
 - The project team reports that the AIMS browser, API, Cloud SQL and FactoryVoice services are deployed and working. Repeatable end-to-end test evidence is not included here.
 - The mock CMMS uses synthetic data and is unauthenticated. It is intended only for local demonstrations.
-- Workflow session state is held in memory; a disconnected session cannot resume a pending proposal.
+- Workflow session state is held in memory. After a dropped connection FactoryVoice restores only the operator's unconfirmed draft (read-back text, 30 minute TTL, no tokens stored); the model must re-verify the details and the operator must confirm again. Nothing is ever auto-confirmed.
 - The included procedure playbook is sample material, not approved site policy.
 - Production deployment would require additional security, privacy, authorization, observability, operational and safety reviews.
 

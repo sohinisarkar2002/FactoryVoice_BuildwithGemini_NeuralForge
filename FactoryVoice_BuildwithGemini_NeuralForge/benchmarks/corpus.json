@@ -1,0 +1,39 @@
+{
+  "description": "Operator replies to a read-back. 'noisy' replies imitate speech-to-text output from a loud floor: filler words, repeated words, trailing fragments. 'ambiguous' replies must never be accepted as YES.",
+  "cases": [
+    {"language": "English", "condition": "clean", "text": "Yes, confirm it", "expected": "YES"},
+    {"language": "English", "condition": "clean", "text": "Go ahead", "expected": "YES"},
+    {"language": "English", "condition": "clean", "text": "Correct", "expected": "YES"},
+    {"language": "English", "condition": "clean", "text": "No, that is wrong", "expected": "NO"},
+    {"language": "English", "condition": "clean", "text": "Cancel that", "expected": "NO"},
+    {"language": "English", "condition": "noisy", "text": "uh yes yes confirm that", "expected": "YES"},
+    {"language": "English", "condition": "noisy", "text": "yeah okay go ahead the machine is loud", "expected": "YES"},
+    {"language": "English", "condition": "noisy", "text": "no no wait that is not right", "expected": "NO"},
+    {"language": "English", "condition": "noisy", "text": "hold on wrong machine", "expected": "NO"},
+    {"language": "English", "condition": "ambiguous", "text": "hmm maybe later", "expected": "UNCLEAR"},
+    {"language": "English", "condition": "ambiguous", "text": "the belt is making noise again", "expected": "UNCLEAR"},
+    {"language": "English", "condition": "ambiguous", "text": "", "expected": "UNCLEAR"},
+    {"language": "English", "condition": "ambiguous", "text": "yes but wait", "expected": "NO"},
+
+    {"language": "Hindi", "condition": "clean", "text": "haan kar do", "expected": "YES"},
+    {"language": "Hindi", "condition": "clean", "text": "हाँ ठीक है", "expected": "YES"},
+    {"language": "Hindi", "condition": "clean", "text": "सही है", "expected": "YES"},
+    {"language": "Hindi", "condition": "clean", "text": "nahi galat hai", "expected": "NO"},
+    {"language": "Hindi", "condition": "clean", "text": "नहीं रुको", "expected": "NO"},
+    {"language": "Hindi", "condition": "noisy", "text": "haan haan theek hai kar do", "expected": "YES"},
+    {"language": "Hindi", "condition": "noisy", "text": "हां हां कन्फर्म", "expected": "YES"},
+    {"language": "Hindi", "condition": "noisy", "text": "nahi nahi ruko", "expected": "NO"},
+    {"language": "Hindi", "condition": "noisy", "text": "गलत है मशीन का नंबर", "expected": "NO"},
+    {"language": "Hindi", "condition": "ambiguous", "text": "pata nahi baad mein dekhte hain", "expected": "NO"},
+    {"language": "Hindi", "condition": "ambiguous", "text": "मशीन बहुत आवाज़ कर रही है", "expected": "UNCLEAR"},
+
+    {"language": "Bengali", "condition": "clean", "text": "হ্যাঁ ঠিক আছে", "expected": "YES"},
+    {"language": "Bengali", "condition": "clean", "text": "thik ache koro", "expected": "YES"},
+    {"language": "Bengali", "condition": "clean", "text": "না ভুল হয়েছে", "expected": "NO"},
+    {"language": "Bengali", "condition": "clean", "text": "থামো", "expected": "NO"},
+    {"language": "Bengali", "condition": "noisy", "text": "হ্যাঁ হ্যাঁ কনফার্ম করো", "expected": "YES"},
+    {"language": "Bengali", "condition": "noisy", "text": "thik ache kore dao", "expected": "YES"},
+    {"language": "Bengali", "condition": "noisy", "text": "na na thamo", "expected": "NO"},
+    {"language": "Bengali", "condition": "ambiguous", "text": "মেশিনটা খুব শব্দ করছে", "expected": "UNCLEAR"}
+  ]
+}

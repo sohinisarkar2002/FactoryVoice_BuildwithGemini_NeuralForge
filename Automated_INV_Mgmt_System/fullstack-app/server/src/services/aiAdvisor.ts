@@ -35,7 +35,7 @@ function cleanList(value: unknown, maxItems: number, maxLen: number): string[] {
   return value.map(entry => cleanText(entry, maxLen)).filter(Boolean).slice(0, maxItems);
 }
 
-function incidentTarget(incident: Incident) {
+export function incidentTarget(incident: Incident) {
   if (incident.incidentType === 'MACHINE') {
     return `machine ${incident.machine?.machineCode ?? 'unknown'} (${incident.machine?.machineName ?? 'unnamed'})`;
   }

@@ -300,8 +300,8 @@ function activateSession() {
       ? `System: A warehouse operator has just connected for a defective-item return. Greet them briefly in ${language} and ask for the exact SKU, quantity to return, and observed reason.`
       : workflowFlow === "count"
         ? `System: A warehouse operator has just connected to record a physical cycle count. Greet them briefly in ${language} and ask for the exact SKU and the quantity they physically counted.`
-        : workflowFlow === "manager" ? `System: An AIMS Manager has connected. Greet them briefly in ${language} and ask which AIMS incident or inventory information they need. Do not invent data or propose a write unless the Manager requests one.`
-        : `System: A warehouse operator has just connected. Greet them briefly in ${language} and ask them to describe a machine, SKU, warehouse location, or other warehouse incident.`,
+        : workflowFlow === "manager" ? `System: An AIMS Manager has connected. Greet them briefly in ${language} and ask which AIMS incident, cycle count, return or inventory information they need, or offer a shift handover. Do not invent data or propose a write unless the Manager requests one.`
+        : `System: A warehouse operator has just connected. Greet them briefly in ${language}, then check get_my_pending_confirmations once and mention any incidents waiting for their confirmation. Ask them to describe a machine, SKU, warehouse location, or other warehouse incident.`,
     true
   );
 }
@@ -373,12 +373,23 @@ function handleJsonMessage(msg) {
         && ["UPDATED", "ALREADY_PROCESSED"].includes(msg.result?.status) && appConfig?.parent_origin) {
         window.parent.postMessage({ type: "factoryvoice-manager-incident-updated" }, appConfig.parent_origin);
       }
+      if (workflowFlow === "manager" && appConfig?.parent_origin
+        && ["UPDATED", "ALREADY_PROCESSED"].includes(msg.result?.status)
+        && (msg.result.cycle_count || msg.result.return || msg.name === "confirm_cycle_count_review" || msg.name === "confirm_return_resolution")) {
+        // The dashboard refetches counts and returns on this event.
+        window.parent.postMessage({ type: "factoryvoice-manager-queue-updated" }, appConfig.parent_origin);
+      }
       if (workflowFlow === "manager" && [
         "query_manager_incidents", "get_manager_incident_details", "lookup_inventory_stock",
         "confirm_incident_resolution", "[ui] ui_confirm",
+        "list_pending_cycle_counts", "list_pending_returns", "get_shift_handover",
+        "confirm_cycle_count_review", "confirm_return_resolution",
       ].includes(msg.name)) {
         renderManagerResults(msg.result);
       }
+      break;
+    case "resumed":
+      addTimeline("info", "Reconnected: an unconfirmed draft was restored. Nothing was saved; you will be asked to confirm again.");
       break;
     case "state":
       renderState(msg.state);
@@ -413,6 +424,22 @@ function renderManagerResults(result) {
   const statusCounts = result.status_counts && typeof result.status_counts === "object"
     ? Object.entries(result.status_counts).map(([key, value]) => `${esc(key)}: ${esc(value)}`).join(" · ")
     : "";
+  const queue = Array.isArray(result.cycle_counts) ? result.cycle_counts
+    : Array.isArray(result.returns) ? result.returns
+      : result.cycle_count ? [result.cycle_count]
+        : result.return ? [result.return] : [];
+  const queueHtml = queue.map((row) => `
+      <article class="incident-summary">
+        <div class="incident-summary-heading">${esc(row.sku || "Record")} <span class="tag">${esc(row.status || "")}</span></div>
+        <dl>
+          ${row.variance !== undefined ? `<dt>System / physical / variance</dt><dd>${esc(row.system_count)} / ${esc(row.physical_count)} / ${esc(row.variance)}</dd>` : ""}
+          ${row.quantity !== undefined ? `<dt>Quantity</dt><dd>${esc(row.quantity)}</dd><dt>Reason</dt><dd>${esc(row.reason || "Not provided")}</dd>` : ""}
+          <dt>ID</dt><dd>${esc(row.id)}</dd>
+        </dl>
+      </article>`).join("");
+  const handover = Array.isArray(result.priorities) && result.priorities.length ? `
+      <p>${esc(result.summary || "")}</p>
+      <ul>${result.priorities.map((line) => `<li><b>${esc(line.label)}</b>: ${esc(line.detail)}</li>`).join("")}</ul>` : "";
   const stock = result.status === "VERIFIED" ? [
     ["SKU", result.sku], ["Item", result.name], ["Stock", result.stockLevel],
     ["Aisle", result.aisle], ["Rack", result.rack], ["Bin", result.bin],
@@ -422,6 +449,9 @@ function renderManagerResults(result) {
     ${statusCounts ? `<p>${statusCounts}</p>` : ""}
     ${result.date_interpretation ? `<p class="note">${esc(result.date_interpretation)}</p>` : ""}
     ${stock.length ? `<dl>${stock.map(([label, value]) => `<dt>${esc(label)}</dt><dd>${esc(value)}</dd>`).join("")}</dl>` : ""}
+    ${handover}
+    ${result.pending_count !== undefined ? `<p>${esc(result.pending_count)} pending</p>` : ""}
+    ${queueHtml}
     ${rows.map((incident) => `
       <article class="incident-summary">
         <div class="incident-summary-heading">${esc(incident.id || "AIMS incident")} <span class="tag">${esc(incident.status || "Unknown status")}</span></div>
@@ -480,6 +510,14 @@ const TOOL_LABELS = {
   request_human_handoff: "Request human handoff",
   summarize_incident_history: "Summarize AIMS incident history",
   search_site_procedure: "Search the academic incident playbook",
+  get_my_pending_confirmations: "Check incidents awaiting my confirmation",
+  get_shift_handover: "Build shift handover",
+  list_pending_cycle_counts: "List pending cycle counts",
+  list_pending_returns: "List pending returns",
+  prepare_cycle_count_review: "Prepare cycle count review + read-back",
+  confirm_cycle_count_review: "Apply cycle count review in AIMS",
+  prepare_return_resolution: "Prepare return outcome + read-back",
+  confirm_return_resolution: "Apply return outcome in AIMS",
 };
 
 function addToolCall(msg) {

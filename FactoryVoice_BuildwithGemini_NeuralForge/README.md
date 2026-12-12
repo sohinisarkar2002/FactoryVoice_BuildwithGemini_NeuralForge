@@ -1,4 +1,4 @@
-# FactoryVoice
+﻿# FactoryVoice
 
 **Voice-first warehouse incident reporting and defective-item returns inside AIMS.** An operator can report a MACHINE,
 SKU, warehouse LOCATION, or OTHER issue, or request a return for any verified SKU, in English, Hindi, or Bengali.
@@ -95,7 +95,7 @@ In AIMS mode, AIMS's existing incident and return APIs and PostgreSQL database a
 ### Readiness snapshot
 
 - **Core prototype:** The voice-to-confirmed-action workflow, mock CMMS, authenticated AIMS adapter, exception paths, and human approval/handoff flows are implemented.
-- **Automated validation:** The latest full suite completed with 143 passing tests. This validates workflow and adapter behavior, not live model accuracy.
+- **Automated validation:** The latest full suite completed with 170 passing tests. This validates workflow and adapter behavior, not live model accuracy.
 - **Voice flows:** Three confirm-before-write flows share one gateway: incident reports, defective-item returns, and blind cycle counts (`?flow=incident|return|count`). The count flow never reads the system stock aloud.
 - **Manual voice validation:** The team reports testing multilingual/code-switched input, unclear/noisy input, and spoken corrections or interruptions. A repeatable test log and quantitative results are not included in this repository.
 - **AIMS dashboard:** Proposal classification/summary and read-only incident-history analytics are visible in the signed-in AIMS incident workflow. A live AIMS browser session was not validated as part of this test run.
@@ -348,7 +348,7 @@ lookups of IDs that do not exist.
 python -m pytest -q
 ```
 
-143 automated tests, with no network or Gemini credentials needed. Latest verified run: **143 passed**. If `pytest` cannot import the package, run `python -m pytest FactoryVoice_BuildwithGemini_NeuralForge/tests -q` from the repository root.
+170 automated tests, with no network or Gemini credentials needed. Latest verified run: **170 passed**. If `pytest` cannot import the package, run `python -m pytest FactoryVoice_BuildwithGemini_NeuralForge/tests -q` from the repository root.
 
 | Area | What is verified |
 |---|---|
@@ -402,6 +402,20 @@ needed to measure them:
 
 When reporting ROI, show the assumptions and the baseline measurement next to every number.
 
+## Benchmark
+
+```
+python -m benchmarks.run                              # classifier accuracy + backend tool latency (offline)
+python -m benchmarks.run --transcripts my.jsonl       # add word error rate from your own recorded transcripts
+FACTORYVOICE_LATENCY_LOG=lat.jsonl python gemini-api/main.py   # then: python -m benchmarks.run --latency-log lat.jsonl
+```
+
+It writes `benchmarks/results/report.json` and `report.md` and exits non-zero on any **false accept** (a NO or unclear reply
+read as YES) or if backend p95 exceeds 50 ms. What it covers: the production confirmation guard over a fixed
+English/Hindi/Bengali corpus split into clean, noisy and ambiguous replies; backend tool latency against a stub AIMS; WER and live
+voice latency from files you supply. What it does not cover: live speech recognition accuracy needs real recorded audio, so
+`transcripts.sample.jsonl` is only an illustrative format example, not a measured result.
+
 ## Known limitations
 
 - Mock mode uses synthetic SQLite data. AIMS mode uses the authenticated AIMS API and does not write mock incidents; production Cloud SQL behavior still requires environment-specific verification.
@@ -414,8 +428,10 @@ When reporting ROI, show the assumptions and the baseline measurement next to ev
   match (`backend/semantic_search.py`), not embedding-based search. It can miss or over-match unusual descriptions,
   and surfaces candidates rather than merging tickets.
 - Latency shown is approximate, measured from the server's input-transcription event to the first model-audio byte; it is not end-to-end network latency or a sub-second guarantee. The dashboard's distribution covers only the latest 30 replies in the current session.
-- Session state is held in memory, so a dropped voice connection loses the pending proposal. Committed tickets and the
-  audit trail survive.
+- Workflow state is held in memory, but an *unconfirmed* draft survives a dropped connection: its read-back text is kept
+  in `database/sessions.db` (override with `FACTORYVOICE_SESSION_DB`, TTL `FACTORYVOICE_SESSION_TTL_SECONDS`, default 30 min),
+  keyed by a hash of the AIMS user id and flow. No tokens or transcripts are stored. On reconnect the model re-verifies the
+  details and the operator must confirm again; nothing is auto-confirmed. Committed records and the audit trail survive.
 - AIMS mode requires an authenticated Viewer JWT. Mock mode is a local demonstration and does not provide production identity or access controls.
 
 ## Path to production
@@ -445,7 +461,8 @@ backend/
   schemas.py         Request models
 database/
   init_db.py         Schema, synthetic seed data, reset
-tests/               143 pytest tests
+tests/               170 pytest tests
+benchmarks/          repeatable accuracy / noise / latency benchmark (python -m benchmarks.run)
 gemini-api/
   main.py            FastAPI entry point, AIMS auth handoff and Gemini Live WebSocket
   gemini_live.py     Gemini Live session handler

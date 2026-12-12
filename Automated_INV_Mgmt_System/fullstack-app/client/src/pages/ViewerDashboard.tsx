@@ -6,6 +6,7 @@ import { QrCode, ChevronDown, ChevronUp, Download, PackageOpen, AlertTriangle, F
 import { QRCodeCanvas } from 'qrcode.react';
 import toast from 'react-hot-toast';
 import NotificationBell from '../components/NotificationBell';
+import { DailyDigestCard, OperatorNudgeBanner } from '../components/AiAssist';
 import { useDashboardRealtime } from '../hooks/useDashboardRealtime';
 
 interface Item {
@@ -673,6 +674,8 @@ const [incidentReportingMode, setIncidentReportingMode] =
         {/* ── Main Content ── */}
         <div className="dashboard-content">
         <main className="max-w-6xl mx-auto py-6 px-6">
+        <OperatorNudgeBanner token={token} onOpenIncidents={() => setActiveTab('incidents')} />
+        <DailyDigestCard token={token} />
         
         {/* TAB 1: DIRECTORY & PICKING */}
         {activeTab === 'directory' && (

@@ -7,7 +7,7 @@ import { History as HistoryIcon, ShieldAlert, CheckCircle2, Package, BarChart3, 
 import InventoryMetrics from '../components/InventoryMetrics';
 import NotificationBell from '../components/NotificationBell';
 import { useDashboardRealtime } from '../hooks/useDashboardRealtime';
-import { IncidentTriageBox, CycleCountAdviceBox, RmaAdviceBox } from '../components/AiAssist';
+import { IncidentTriageBox, CycleCountAdviceBox, RmaAdviceBox, DailyDigestCard, ShiftHandoverPanel } from '../components/AiAssist';
 
 interface Item {
   id: string;
@@ -208,6 +208,8 @@ export default function ManagerDashboard() {
       if (event.origin !== factoryVoiceOrigin || event.source !== factoryVoiceFrame.current?.contentWindow) return;
       if (event.data?.type === 'factoryvoice-ready') {
         factoryVoiceFrame.current?.contentWindow?.postMessage({ type: 'factoryvoice-auth', token }, factoryVoiceOrigin);
+      } else if (event.data?.type === 'factoryvoice-manager-queue-updated') {
+        fetchCycleCounts(); fetchRmas(); fetchInventory();
       } else if (event.data?.type === 'factoryvoice-manager-incident-updated') {
         void api.get('/api/orders/incidents', { headers: { Authorization: `Bearer ${token}` } })
           .then(res => setIncidents(res.data)).catch(() => toast.error('Could not refresh AIMS incidents.'));
@@ -491,6 +493,8 @@ export default function ManagerDashboard() {
         {/* ── Main Content ── */}
         <div className="dashboard-content">
           <main className="max-w-6xl mx-auto py-6 px-6">
+            <DailyDigestCard token={token} />
+            <ShiftHandoverPanel token={token} />
             <div>
 
               {/* ===== TAB 1: APPROVALS ===== */}

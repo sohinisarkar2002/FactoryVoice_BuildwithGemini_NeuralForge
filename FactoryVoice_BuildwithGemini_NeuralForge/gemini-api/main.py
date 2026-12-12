@@ -26,6 +26,7 @@ from backend.security import (  # noqa: E402
     configured_origin,
     is_allowed_factoryvoice_origin,
 )
+from backend.session_store import SessionStore, resume_note, session_key  # noqa: E402
 from backend.prompt import SYSTEM_PROMPT  # noqa: E402
 from backend.prompt_aims import (  # noqa: E402
     AIMS_COUNT_SYSTEM_PROMPT,
@@ -103,6 +104,12 @@ if CMMS_MODE == "aims":
 else:
     AIMS_PARENT_ORIGIN = ""
     FACTORYVOICE_ORIGIN = ""
+
+# Unconfirmed voice drafts survive a dropped connection (30 min TTL, no tokens stored).
+session_store = SessionStore()
+
+# Optional: append one JSON line per voice turn for `python -m benchmarks.run --latency-log`.
+LATENCY_LOG = os.getenv("FACTORYVOICE_LATENCY_LOG", "").strip()
 
 # Initialize FastAPI
 app = FastAPI()
@@ -218,6 +225,33 @@ async def websocket_endpoint(websocket: WebSocket):
     video_input_queue = asyncio.Queue()
     text_input_queue = asyncio.Queue()
 
+    # Session resume: key is a hash of the AIMS user id and flow, so a reconnect finds
+    # only that user's own unconfirmed draft. Never auto-confirmed.
+    draft_key = session_key(getattr(adapter, "user_id", None), workflow_mode) if CMMS_MODE == "aims" else None
+    draft_saved = False
+
+    def persist_draft():
+        nonlocal draft_saved
+        if not draft_key:
+            return
+        try:
+            proposal = workflow.snapshot().get("proposal")
+            if proposal and not proposal.get("confirmed"):
+                session_store.save(draft_key, workflow_mode, proposal.get("kind"), proposal.get("readback", ""))
+                draft_saved = True
+            elif draft_saved or (proposal and proposal.get("confirmed")):
+                session_store.clear(draft_key)
+                draft_saved = False
+        except Exception as exc:
+            logger.warning("Unable to persist the voice draft (%s).", type(exc).__name__)
+
+    resumed_draft = None
+    if draft_key:
+        try:
+            resumed_draft = session_store.load(draft_key)
+        except Exception as exc:
+            logger.warning("Unable to load the voice draft (%s).", type(exc).__name__)
+
     # One workflow session per voice connection; Gemini can only act through these declared tools.
     # workflow = WorkflowSession(RestCmmsAdapter(CMMS_URL))
     if CMMS_MODE != "aims":
@@ -227,6 +261,7 @@ async def websocket_endpoint(websocket: WebSocket):
     # Latency probe: last operator transcript chunk -> first model audio byte (server-side, approximate).
     latency = {"last_user_ts": None, "tools_ms": 0}
     async def send_state():
+        persist_draft()
         try:
             await websocket.send_json({"type": "state", "state": workflow.snapshot()})
         except Exception:
@@ -239,6 +274,12 @@ async def websocket_endpoint(websocket: WebSocket):
             latency["last_user_ts"] = None
             latency["tools_ms"] = 0
             workflow.note_model_activity()
+            if LATENCY_LOG:
+                try:
+                    with open(LATENCY_LOG, "a", encoding="utf-8") as handle:
+                        handle.write(json.dumps({"ms": ms, "tools_ms": tools_ms, "flow": workflow_mode if CMMS_MODE == "aims" else "mock"}) + "\n")
+                except OSError:
+                    logger.warning("Unable to write the latency log.")
             await websocket.send_json(
                 {"type": "latency", "ms": ms, "tools_ms": tools_ms}
             )
@@ -303,6 +344,8 @@ async def websocket_endpoint(websocket: WebSocket):
             )
         else:
             result = await loop.run_in_executor(None, workflow.ui_reject)
+            if draft_key:
+                session_store.clear(draft_key)
             note = (
                 "System: the operator pressed Reject on screen; the proposal was discarded and nothing was "
                 "written. Ask what they want to change."
@@ -412,6 +455,9 @@ async def websocket_endpoint(websocket: WebSocket):
 
     try:
         await send_state()
+        if resumed_draft:
+            await websocket.send_json({"type": "resumed", "readback": resumed_draft["readback"]})
+            await text_input_queue.put(resume_note(resumed_draft))
         await run_session()
     except Exception as e:
         # SDK exceptions can include request metadata. Keep details out of logs

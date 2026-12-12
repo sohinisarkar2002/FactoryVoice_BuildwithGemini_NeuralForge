@@ -15,7 +15,12 @@ describe('AI routes require authentication and a role', () => {
     ['get', '/api/ai/purchase-orders/suggestions'],
     ['post', '/api/ai/quarantine/00000000-0000-0000-0000-000000000000/fix'],
     ['post', '/api/ai/quarantine/00000000-0000-0000-0000-000000000000/apply'],
-    ['post', '/api/ai/ask']
+    ['post', '/api/ai/ask'],
+    ['get', '/api/ai/handover'],
+    ['get', '/api/ai/items/00000000-0000-0000-0000-000000000000/forecast-insight'],
+    ['get', '/api/ai/my-nudges'],
+    ['get', '/api/ai/digest'],
+    ['get', '/api/ai/suppliers/insights']
   ];
 
   it.each(protectedRoutes)('rejects %s %s without a JWT', async (method, url) => {
