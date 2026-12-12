@@ -182,6 +182,9 @@ The AI is advisory only: it proposes, a human confirms, and writes go through th
 | `AI_LOCATION` | Vertex AI location (optional, default `global`) |
 | `AI_MODEL` | Gemini model (optional, default `gemini-3.5-flash`) |
 | `AI_DISABLED` | `true` forces the rules fallbacks |
+| `DAILY_DIGEST_HOUR` | Hour of day, 0-23 (server time), at which a `DAILY_DIGEST` notification is sent to each role. Unset means no scheduled digests; the dashboard digest card still works on demand |
+
+Role insights added on top of the copilots (all `GET`, advisory, with rules fallbacks): `/api/ai/handover` (Manager, Admin), `/api/ai/items/:id/forecast-insight` (Manager, Admin), `/api/ai/suppliers/insights` (Admin), `/api/ai/my-nudges` (Viewer) and `/api/ai/digest` (all roles). `/api/ai/handover?narrative=false` skips the model call and returns counts only; the voice assistant uses it.
 
 Authentication uses Application Default Credentials; on Cloud Run, grant the service account the Vertex AI User role. `GET /api/ai/status` reports whether the model is configured. The cycle-count voice flow needs the migration `1797300000000-FactoryVoiceCycleCounts` (`npm run migration:run`).
 

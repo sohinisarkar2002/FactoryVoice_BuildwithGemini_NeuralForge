@@ -153,7 +153,7 @@ Safety model, applied everywhere:
 - Model output is validated and clamped. Safety keywords cannot be downgraded. Money and stock numbers are computed in code.
 - "Ask FactoryVoice" has no write tools.
 
-Endpoints are under `/api/ai/*` (rate limited, 30 per minute): `GET /status`, `POST /incidents/:id/triage`, `POST /cycle-counts/:id/advice` and `POST /rma/:id/advice` (Admin and Manager), plus `GET /purchase-orders/suggestions`, `POST /quarantine/:id/fix`, `POST /quarantine/:id/apply` and `POST /ask` (Admin only).
+Endpoints are under `/api/ai/*` (rate limited, 30 per minute): `GET /status`, `POST /incidents/:id/triage`, `POST /cycle-counts/:id/advice` and `POST /rma/:id/advice` (Admin and Manager), plus `GET /purchase-orders/suggestions`, `POST /quarantine/:id/fix`, `POST /quarantine/:id/apply` and `POST /ask` (Admin only). Added later: `GET /handover` (Admin and Manager), `GET /items/:id/forecast-insight` (Admin and Manager), `GET /suppliers/insights` (Admin only), `GET /my-nudges` (Viewer) and `GET /digest` (all roles).
 
 ---
 
@@ -238,6 +238,8 @@ This repository contains two connected applications:
 │   ├── backend/
 │   │   ├── workflow.py
 │   │   ├── cmms_adapter.py
+│   │   ├── aims_adapter.py
+│   │   ├── session_store.py
 │   │   ├── cmms_api.py
 │   │   ├── cmms_service.py
 │   │   ├── policy.py
@@ -250,6 +252,7 @@ This repository contains two connected applications:
 │   │   ├── gemini_live.py
 │   │   └── frontend/
 │   │
+│   ├── benchmarks/
 │   ├── knowledge/
 │   └── tests/
 │
@@ -278,6 +281,9 @@ This repository contains two connected applications:
 | `backend/cmms_api.py` | Mock CMMS API |
 | `backend/cmms_service.py` | CMMS service operations |
 | `backend/prompt.py` | AI workflow instructions |
+| `backend/aims_adapter.py` | AIMS REST adapter, including the manager cycle-count, return and handover calls |
+| `backend/session_store.py` | Short-lived store for an unconfirmed voice draft so a dropped connection can resume |
+| `benchmarks/` | Repeatable confirmation-accuracy, noise and latency benchmark (`python -m benchmarks.run`) |
 | `gemini-api/main.py` | FactoryVoice application entry point and API integration |
 | `gemini-api/gemini_live.py` | Gemini Live conversational integration |
 | `gemini-api/frontend/` | Browser interface for voice interaction |
