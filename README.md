@@ -427,8 +427,8 @@ AIMS server settings for the Manager and Admin copilots (set on the AIMS server,
 | Setting | Purpose |
 |---|---|
 | `AI_PROJECT_ID` (or `PROJECT_ID` / `GOOGLE_CLOUD_PROJECT`) | Google Cloud project used for Vertex AI. If unset, the rules fallbacks are used |
-| `AI_LOCATION` | Vertex AI region (optional) |
-| `AI_MODEL` | Gemini model (optional, default `gemini-2.5-flash`) |
+| `AI_LOCATION` | Vertex AI location (optional, default `global`) |
+| `AI_MODEL` | Gemini model (optional, default `gemini-3.5-flash`) |
 | `AI_DISABLED` | Set to `true` to force the rules fallbacks |
 
 The AIMS service account needs Vertex AI access. Run `npm run migration:run` in `server` to add the cycle-count `source` and `sourceRequestId` columns.

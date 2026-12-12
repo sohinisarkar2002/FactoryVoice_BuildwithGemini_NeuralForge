@@ -42,8 +42,8 @@ export function isAiConfigured() {
 
 function endpoint() {
   const project = aiProjectId();
-  const location = process.env.AI_LOCATION || process.env.LOCATION || 'us-central1';
-  const model = process.env.AI_MODEL || 'gemini-2.5-flash';
+  const location = process.env.AI_LOCATION || 'global';
+  const model = process.env.AI_MODEL || 'gemini-3.5-flash';
   const host = location === 'global' ? 'aiplatform.googleapis.com' : `${location}-aiplatform.googleapis.com`;
   return `https://${host}/v1/projects/${project}/locations/${location}/publishers/google/models/${model}:generateContent`;
 }

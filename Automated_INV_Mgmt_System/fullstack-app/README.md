@@ -1,4 +1,4 @@
-﻿ Automated Inventory Management System (AIMS)
+ Automated Inventory Management System (AIMS)
 
 > **A production-grade, full-stack warehouse operations platform** built end-to-end as a solo project - demonstrating distributed system design, enterprise workflow patterns, and real-world engineering decisions across 800+ lines of documentation, 15+ entities, and 60+ REST endpoints.
 
@@ -179,8 +179,8 @@ The AI is advisory only: it proposes, a human confirms, and writes go through th
 | Variable | Purpose |
 |---|---|
 | `AI_PROJECT_ID` (or `PROJECT_ID` / `GOOGLE_CLOUD_PROJECT`) | Google Cloud project for Vertex AI. Unset means rules fallbacks only |
-| `AI_LOCATION` | Vertex AI region (optional) |
-| `AI_MODEL` | Gemini model (optional, default `gemini-2.5-flash`) |
+| `AI_LOCATION` | Vertex AI location (optional, default `global`) |
+| `AI_MODEL` | Gemini model (optional, default `gemini-3.5-flash`) |
 | `AI_DISABLED` | `true` forces the rules fallbacks |
 
 Authentication uses Application Default Credentials; on Cloud Run, grant the service account the Vertex AI User role. `GET /api/ai/status` reports whether the model is configured. The cycle-count voice flow needs the migration `1797300000000-FactoryVoiceCycleCounts` (`npm run migration:run`).
