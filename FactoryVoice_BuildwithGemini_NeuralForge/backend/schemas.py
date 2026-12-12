@@ -43,3 +43,10 @@ class AuditEventRequest(BaseModel):
     machine_id: str | None = None
     work_order_id: str | None = None
     details: dict = Field(default_factory=dict)
+
+
+class SparePartReserveRequest(BaseModel):
+    sku: str
+    quantity: int = 1
+    work_order_ref: str = ""
+    actor: str = "operator"

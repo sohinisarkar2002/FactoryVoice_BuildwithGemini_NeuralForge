@@ -397,3 +397,100 @@ class MockCmms:
     def reset(self) -> dict:
         init_db(self.db_path, reset=True)
         return {"status": "OK", "message": "Synthetic demo data reset."}
+
+    # -------------------------------------------------------- spare parts
+    def lookup_spare_parts(self, machine_id: str = "", query: str = "") -> dict:
+        mid = policy.normalize_machine_id(machine_id) if machine_id else ""
+        q = f"%{(query or '').strip()}%"
+        conn = self._conn()
+        try:
+            if mid and query:
+                rows = conn.execute(
+                    "SELECT * FROM spare_parts WHERE (machine_compatibility LIKE ? OR name LIKE ? OR category LIKE ?)",
+                    (f"%{mid}%", q, q),
+                ).fetchall()
+            elif mid:
+                rows = conn.execute(
+                    "SELECT * FROM spare_parts WHERE machine_compatibility LIKE ?",
+                    (f"%{mid}%",),
+                ).fetchall()
+            elif query:
+                rows = conn.execute(
+                    "SELECT * FROM spare_parts WHERE name LIKE ? OR category LIKE ? OR sku LIKE ?",
+                    (q, q, q),
+                ).fetchall()
+            else:
+                rows = conn.execute("SELECT * FROM spare_parts ORDER BY category, sku").fetchall()
+
+            parts = [
+                {
+                    "sku": r["sku"],
+                    "name": r["name"],
+                    "category": r["category"],
+                    "machine_compatibility": [m.strip() for m in (r["machine_compatibility"] or "").split(",") if m.strip()],
+                    "quantity_on_hand": r["quantity_on_hand"],
+                    "bin_location": r["bin_location"],
+                    "unit_cost_usd": r["unit_cost_usd"],
+                }
+                for r in rows
+            ]
+            return {"status": "OK", "count": len(parts), "spare_parts": parts}
+        finally:
+            conn.close()
+
+    def reserve_spare_part(self, sku: str, quantity: int = 1, work_order_ref: str = "", actor: str = "operator") -> dict:
+        part_sku = (sku or "").strip().upper()
+        if not part_sku:
+            return {"status": "VALIDATION_ERROR", "message": "Part SKU is required."}
+        if quantity <= 0:
+            return {"status": "VALIDATION_ERROR", "message": "Quantity must be greater than zero."}
+
+        conn = self._conn()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT * FROM spare_parts WHERE sku = ?", (part_sku,)).fetchone()
+            if row is None:
+                conn.execute("ROLLBACK")
+                return {"status": "NOT_FOUND", "message": f"Part SKU '{part_sku}' not found."}
+
+            if row["quantity_on_hand"] < quantity:
+                conn.execute("ROLLBACK")
+                return {
+                    "status": "INSUFFICIENT_STOCK",
+                    "sku": part_sku,
+                    "available": row["quantity_on_hand"],
+                    "requested": quantity,
+                    "message": f"Only {row['quantity_on_hand']} units of {part_sku} in stock.",
+                }
+
+            new_qty = row["quantity_on_hand"] - quantity
+            conn.execute("UPDATE spare_parts SET quantity_on_hand = ? WHERE sku = ?", (new_qty, part_sku))
+            cur = conn.execute(
+                "INSERT INTO part_reservations (sku, work_order_ref, quantity, reserved_by) VALUES (?,?,?,?)",
+                (part_sku, work_order_ref or None, quantity, actor),
+            )
+            res_id = cur.lastrowid
+            audit.log_event(
+                conn,
+                "SPARE_PART_RESERVED",
+                actor=actor,
+                details={"sku": part_sku, "quantity": quantity, "bin_location": row["bin_location"], "reservation_id": res_id},
+            )
+            conn.execute("COMMIT")
+            return {
+                "status": "RESERVED",
+                "reservation_id": res_id,
+                "sku": part_sku,
+                "name": row["name"],
+                "quantity_reserved": quantity,
+                "remaining_stock": new_qty,
+                "bin_location": row["bin_location"],
+                "unit_cost_usd": row["unit_cost_usd"],
+                "message": f"Reserved {quantity} unit(s) of {row['name']} at {row['bin_location']}.",
+            }
+        except Exception as e:  # noqa: BLE001
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            return {"status": "ERROR", "message": str(e)}
+        finally:
+            conn.close()

@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from backend.cmms_service import MockCmms
 from backend.schemas import (AuditEventRequest, CancelRequest, CreateRequest, DecisionRequest, FindOpenRequest,
-                             WorkOrderPayload)
+                             SparePartReserveRequest, WorkOrderPayload)
 
 app = FastAPI(title="FactoryVoice mock CMMS (synthetic data)", version="0.1")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
@@ -88,6 +88,17 @@ def audit_events(limit: int = 100):
 @app.post("/audit-events")
 def add_audit_event(req: AuditEventRequest):
     return cmms.record_event(req.event_type, req.actor, req.request_id, req.machine_id, req.work_order_id, req.details)
+
+
+@app.get("/spare-parts")
+def lookup_spare_parts(machine_id: str = "", query: str = "", response: Response = None):
+    res = cmms.lookup_spare_parts(machine_id, query)
+    return _respond(res, response) if response else res
+
+
+@app.post("/spare-parts/reserve")
+def reserve_spare_part(req: SparePartReserveRequest, response: Response):
+    return _respond(cmms.reserve_spare_part(req.sku, req.quantity, req.work_order_ref, req.actor), response)
 
 
 @app.get("/metrics")

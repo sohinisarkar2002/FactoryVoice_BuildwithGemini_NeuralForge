@@ -20,6 +20,7 @@ import { notificationRoutes } from './routes/notification.routes';
 import { AuditLogController } from './controllers/AuditLogController';
 import { AnalyticsController } from './controllers/AnalyticsController';
 import { cycleCountRoutes } from './routes/cycleCount.routes';
+import { aiRoutes } from './routes/ai.routes';
 import { authenticateToken, authorizeRole } from './middleware/auth';
 
 export function createApp() {
@@ -46,6 +47,7 @@ export function createApp() {
   app.use('/api/rma', rmaRoutes);
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/cycle-counts', cycleCountRoutes);
+  app.use('/api/ai', aiRoutes);
   app.get('/api/analytics', authenticateToken, authorizeRole(['ADMIN']), AnalyticsController.summary);
   // Audit logs: restricted to ADMIN and MANAGER only
   app.get('/api/audit-logs', authenticateToken, authorizeRole(['ADMIN', 'MANAGER']), AuditLogController.list);

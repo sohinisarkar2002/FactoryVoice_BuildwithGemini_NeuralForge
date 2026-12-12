@@ -342,6 +342,84 @@ class AimsAdapter(CmmsAdapter):
             "return_request": data,
         }
 
+    # ------------------------------------------------ cycle counts (blind count)
+
+    def _sign(self, payload: dict) -> tuple[str, str]:
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        payload_hash = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+        token = hmac.new(
+            self.confirmation_secret.encode("utf-8"),
+            payload_hash.encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        return payload_hash, token
+
+    def prepare_cycle_count(self, sku: str, physical_count: int, notes: str = "") -> dict:
+        item = self._verified_items.get(str(sku or "").strip().upper())
+        if not item:
+            return {"status": "NOT_FOUND", "message": "SKU has not been verified against AIMS."}
+        if isinstance(physical_count, bool) or not isinstance(physical_count, int) or physical_count < 0:
+            return {"status": "VALIDATION_ERROR", "message": "Physical count must be a non-negative whole number."}
+        normalized_notes = " ".join(str(notes or "").split())
+        if len(normalized_notes) > 2000:
+            return {"status": "VALIDATION_ERROR", "message": "Notes must be 2000 characters or fewer."}
+
+        payload = {
+            "item_id": item["id"],
+            "sku": item["sku"],
+            "item_name": item["name"],
+            "physical_count": physical_count,
+            "notes": normalized_notes,
+        }
+        payload_hash, confirmation_token = self._sign(payload)
+        return {
+            "status": "PREPARED",
+            "proposal": payload,
+            "payload_hash": payload_hash,
+            "confirmation_token": confirmation_token,
+        }
+
+    def create_cycle_count(
+        self,
+        payload: dict,
+        idempotency_key: str,
+        confirmation_token: str | None,
+    ) -> dict:
+        item = self._verified_items.get(str(payload.get("sku") or "").upper())
+        if not item or item.get("id") != payload.get("item_id"):
+            return {"status": "VALIDATION_ERROR", "message": "SKU verification is missing. Nothing was submitted."}
+        _, expected_token = self._sign(payload)
+        if not confirmation_token or not hmac.compare_digest(expected_token, confirmation_token):
+            return {
+                "status": "CONFIRMATION_INVALID",
+                "message": "Confirmation did not match the prepared cycle count. Nothing was submitted.",
+            }
+
+        key = str(idempotency_key or "").strip()
+        if len(key) < 8 or len(key) > 150:
+            return {"status": "VALIDATION_ERROR", "message": "Invalid idempotency key."}
+
+        body = {
+            "itemId": item["id"],
+            "physicalCount": payload["physical_count"],
+            "source": "FACTORYVOICE",
+            "sourceRequestId": key,
+        }
+        if payload.get("notes"):
+            body["notes"] = payload["notes"]
+        result = self._request("POST", "/api/cycle-counts", json=body)
+        if result["error"]:
+            return {"status": "ERROR", "message": "AIMS did not confirm the cycle count. " + result["error"]}
+        data = result["data"]
+        count_id = data.get("id")
+        if not count_id:
+            return {"status": "ERROR", "message": "AIMS response did not contain a cycle count ID. Verify AIMS before retrying."}
+        duplicate = result["http_status"] == 200 or data.get("duplicate") is True
+        return {
+            "status": "ALREADY_PROCESSED" if duplicate else "CREATED",
+            "cycle_count_id": count_id,
+        }
+
     # ------------------------------------------------ duplicate check
 
     def find_open_work_orders(
@@ -406,11 +484,51 @@ class AimsAdapter(CmmsAdapter):
             policy.parse_categories(categories),
             symptoms,
         )
+        # Check for past resolved incidents with historical solutions
+        past_resolutions = []
+        try:
+            from backend.semantic_search import SemanticVectorSearch
+        except ImportError:
+            from FactoryVoice_BuildwithGemini_NeuralForge.backend.semantic_search import SemanticVectorSearch  # type: ignore
+
+        try:
+            hist_res = self._request("GET", "/api/orders/incidents")
+            if not hist_res.get("error"):
+                all_incidents = self._incident_list(hist_res.get("data", {}))
+                for inc in all_incidents:
+                    if str(inc.get("status", "")).upper() == "RESOLVED" and inc.get("resolutionNote"):
+                        inc_kind = str(inc.get("incidentType") or "").upper()
+                        if inc_kind == kind:
+                            match_target = False
+                            if kind == "MACHINE" and inc.get("machine"):
+                                m_code = str(inc["machine"].get("machineCode") or "").upper()
+                                match_target = (m_code == policy.normalize_machine_id(target) or inc["machine"].get("id") == params.get("machineId"))
+                            elif kind == "SKU" and inc.get("item"):
+                                match_target = (str(inc["item"].get("sku") or "").upper() == target.upper() or inc["item"].get("id") == params.get("itemId"))
+                            elif kind == "LOCATION":
+                                match_target = (str(inc.get("warehouseLocation") or "").strip() == target)
+                            elif kind == "OTHER":
+                                match_target = True
+
+                            if match_target:
+                                sim = SemanticVectorSearch.compute_similarity(symptoms, str(inc.get("message") or ""))
+                                past_resolutions.append({
+                                    "incident_id": inc.get("id"),
+                                    "description": inc.get("message"),
+                                    "resolution_note": inc.get("resolutionNote"),
+                                    "resolved_at": inc.get("updatedAt") or inc.get("createdAt"),
+                                    "similarity_score": sim,
+                                })
+                past_resolutions.sort(key=lambda x: x.get("similarity_score", 0), reverse=True)
+        except Exception:
+            pass
+
         return {
             "status": "MATCHES_FOUND" if duplicates else "NO_MATCH",
             "incident_type": kind,
             "matches": duplicates,
             "other_open": others,
+            "past_resolutions": past_resolutions[:3],
         }
 
     def get_incident_analytics(self) -> dict:

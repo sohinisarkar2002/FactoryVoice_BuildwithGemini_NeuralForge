@@ -39,6 +39,12 @@ class CmmsAdapter(ABC):
     @abstractmethod
     def record_event(self, event_type: str, **kw) -> dict: ...
 
+    def lookup_spare_parts(self, machine_id: str = "", query: str = "") -> dict:
+        return {"status": "OK", "count": 0, "spare_parts": []}
+
+    def reserve_spare_part(self, sku: str, quantity: int = 1, work_order_ref: str = "", actor: str = "operator") -> dict:
+        return {"status": "ERROR", "message": "Spare part reservation not implemented for this adapter."}
+
 
 class InProcessCmmsAdapter(CmmsAdapter):
     def __init__(self, cmms: MockCmms):
@@ -64,6 +70,12 @@ class InProcessCmmsAdapter(CmmsAdapter):
 
     def record_event(self, event_type, **kw):
         return self.cmms.record_event(event_type, **kw)
+
+    def lookup_spare_parts(self, machine_id: str = "", query: str = "") -> dict:
+        return self.cmms.lookup_spare_parts(machine_id, query)
+
+    def reserve_spare_part(self, sku: str, quantity: int = 1, work_order_ref: str = "", actor: str = "operator") -> dict:
+        return self.cmms.reserve_spare_part(sku, quantity, work_order_ref, actor)
 
 
 class RestCmmsAdapter(CmmsAdapter):
@@ -103,3 +115,16 @@ class RestCmmsAdapter(CmmsAdapter):
 
     def record_event(self, event_type, **kw):
         return self._call("POST", "/audit-events", json={"event_type": event_type, **kw})
+
+    def lookup_spare_parts(self, machine_id: str = "", query: str = "") -> dict:
+        params = {}
+        if machine_id:
+            params["machine_id"] = machine_id
+        if query:
+            params["query"] = query
+        return self._call("GET", "/spare-parts", params=params)
+
+    def reserve_spare_part(self, sku: str, quantity: int = 1, work_order_ref: str = "", actor: str = "operator") -> dict:
+        return self._call("POST", "/spare-parts/reserve", json={
+            "sku": sku, "quantity": quantity, "work_order_ref": work_order_ref, "actor": actor
+        })

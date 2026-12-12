@@ -103,6 +103,23 @@ describe.skipIf(!databaseTests)('AIMS database-backed RBAC tests', () => {
     }
   });
 
+  it('blocks Viewer from every AI copilot endpoint', async () => {
+    const triage = await request(app).post('/api/ai/incidents/00000000-0000-0000-0000-000000000000/triage').set('Authorization', `Bearer ${viewerToken}`);
+    expect(triage.status).toBe(403);
+    const ask = await request(app).post('/api/ai/ask').set('Authorization', `Bearer ${viewerToken}`).send({ question: 'stock?' });
+    expect(ask.status).toBe(403);
+  });
+
+  it('validates Ask FactoryVoice input for Admin', async () => {
+    const response = await request(app).post('/api/ai/ask').set('Authorization', `Bearer ${adminToken}`).send({ question: '' });
+    expect(response.status).toBe(400);
+  });
+
+  it('rejects a malformed AI resource id for Admin', async () => {
+    const response = await request(app).post('/api/ai/quarantine/not-a-uuid/fix').set('Authorization', `Bearer ${adminToken}`);
+    expect(response.status).toBe(400);
+  });
+
   it('allows Admin inventory access', async () => {
     const response = await request(app).get('/api/items').set('Authorization', `Bearer ${adminToken}`);
     expect(response.status).toBe(200);

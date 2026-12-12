@@ -36,7 +36,8 @@ let appConfig = null;
 let authToken = null;
 let pendingAuthEvent = null;
 let sessionReady = false;
-const workflowFlow = new URLSearchParams(window.location.search).get("flow") === "return" ? "return" : "incident";
+const requestedFlow = new URLSearchParams(window.location.search).get("flow");
+const workflowFlow = ["return", "count"].includes(requestedFlow) ? requestedFlow : "incident";
 
 const esc = (s) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -156,16 +157,20 @@ async function loadAppConfig() {
   if (appConfig.cmms_mode !== "aims" && appConfig.cmms_mode !== "mock") {
     throw new Error("FactoryVoice returned an unsupported integration mode.");
   }
-  if (workflowFlow === "return" && appConfig.cmms_mode !== "aims") {
-    throw new Error("Return requests require AIMS integration mode.");
+  if (workflowFlow !== "incident" && appConfig.cmms_mode !== "aims") {
+    throw new Error("Return requests and cycle counts require AIMS integration mode.");
   }
 
   if (appConfig.cmms_mode === "aims") {
-    cmmsBadge.textContent = workflowFlow === "return" ? "AIMS RETURNS" : "AIMS INCIDENTS";
+    cmmsBadge.textContent = workflowFlow === "return"
+      ? "AIMS RETURNS"
+      : workflowFlow === "count" ? "AIMS CYCLE COUNTS" : "AIMS INCIDENTS";
     cmmsBadge.className = "badge good";
     cmmsBadge.title = workflowFlow === "return"
       ? "Confirmed defective-item return requests are saved to AIMS for manager inspection"
-      : "Confirmed incidents are saved to the shared AIMS incident history";
+      : workflowFlow === "count"
+        ? "Confirmed physical counts are saved to AIMS for manager variance review"
+        : "Confirmed incidents are saved to the shared AIMS incident history";
     mockCmmsSection.classList.add("hidden");
     if (workflowFlow === "incident") {
       incidentAnalyticsCard.classList.remove("hidden");
@@ -189,6 +194,25 @@ async function loadAppConfig() {
       document.querySelector('[data-step="create"]').textContent = "AIMS return";
       $("machineBox").textContent = "No return SKU verified yet.";
       document.querySelector("#proposalCard .card-title").textContent = "Verified return details & proposal";
+    } else if (workflowFlow === "count") {
+      document.title = "FactoryVoice - AIMS cycle count assistant";
+      document.querySelector(".description-box h3").textContent = "Record a physical cycle count with FactoryVoice";
+      document.querySelector(".description-box ul li:first-child").textContent =
+        "Say the SKU and the quantity you physically counted in English, Hindi, or Bengali.";
+      $("integrationDescription").textContent =
+        "The assistant verifies the SKU in AIMS and reads back your count. It never shows the system stock, so the count stays blind.";
+      $("saveDescription").textContent =
+        "Confirmed counts appear in the manager's cycle count review queue.";
+      $("footerMessage").textContent =
+        "FactoryVoice submits confirmed physical counts to AIMS for manager variance review.";
+      $("attachPhotoBtn").classList.add("hidden");
+      $("photoStatus").textContent = "The count assistant collects SKU and counted quantity.";
+      document.querySelector('[data-step="listen"]').textContent = "Say your count";
+      document.querySelector('[data-step="verify"]').textContent = "SKU verified";
+      document.querySelector('[data-step="dupe"]').classList.add("hidden");
+      document.querySelector('[data-step="create"]').textContent = "AIMS count";
+      $("machineBox").textContent = "No counted SKU verified yet.";
+      document.querySelector("#proposalCard .card-title").textContent = "Verified count details & proposal";
     } else {
       $("integrationDescription").textContent =
         "The assistant checks AIMS for similar open incidents and reads back a proposed report.";
@@ -234,7 +258,9 @@ function activateSession() {
   if (appConfig.cmms_mode === "aims") {
     connectionMessage.textContent = workflowFlow === "return"
       ? "AIMS verified your session. Confirmed requests will appear in the manager inspection queue."
-      : "AIMS verified your session. Confirmed reports will appear in shared Incident History.";
+      : workflowFlow === "count"
+        ? "AIMS verified your session. Confirmed counts will appear in the manager cycle count review queue."
+        : "AIMS verified your session. Confirmed reports will appear in shared Incident History.";
   }
   authSection.classList.add("hidden");
   sessionEndSection.classList.add("hidden");
@@ -249,7 +275,9 @@ function activateSession() {
   geminiClient.sendText(
     workflowFlow === "return"
       ? `System: A warehouse operator has just connected for a defective-item return. Greet them briefly in ${language} and ask for the exact SKU, quantity to return, and observed reason.`
-      : `System: A warehouse operator has just connected. Greet them briefly in ${language} and ask them to describe a machine, SKU, warehouse location, or other warehouse incident.`,
+      : workflowFlow === "count"
+        ? `System: A warehouse operator has just connected to record a physical cycle count. Greet them briefly in ${language} and ask for the exact SKU and the quantity they physically counted.`
+        : `System: A warehouse operator has just connected. Greet them briefly in ${language} and ask them to describe a machine, SKU, warehouse location, or other warehouse incident.`,
     true
   );
 }
@@ -300,6 +328,14 @@ function handleJsonMessage(msg) {
         && appConfig?.parent_origin
       ) {
         window.parent.postMessage({ type: "factoryvoice-return-submitted" }, appConfig.parent_origin);
+      }
+      if (
+        workflowFlow === "count"
+        && msg.name === "confirm_and_create_cycle_count"
+        && ["CREATED", "ALREADY_PROCESSED"].includes(msg.result?.status)
+        && appConfig?.parent_origin
+      ) {
+        window.parent.postMessage({ type: "factoryvoice-count-submitted" }, appConfig.parent_origin);
       }
       break;
     case "state":
@@ -352,6 +388,9 @@ const TOOL_LABELS = {
   lookup_machine: "Verify machine in CMMS",
   lookup_incident_target: "Verify incident target in AIMS",
   lookup_return_sku: "Verify return SKU in AIMS",
+  lookup_count_sku: "Verify counted SKU in AIMS",
+  propose_cycle_count: "Prepare cycle count + read-back",
+  confirm_and_create_cycle_count: "Submit cycle count to AIMS",
   check_open_work_orders: "Check open tickets (duplicates)",
   check_open_incidents: "Check open AIMS incidents",
   propose_work_order: "Prepare ticket + read-back",
@@ -376,7 +415,7 @@ function addToolCall(msg) {
   const bad = ["NOT_FOUND", "BLOCKED", "ERROR", "DUPLICATE_FOUND", "NOT_CONFIRMED", "NEEDS_CLEAR_CONFIRMATION", "VALIDATION_ERROR", "CONFIRMATION_INVALID"].includes(status);
   const human = ["HANDOFF_REQUESTED", "PENDING_APPROVAL"].includes(status) || (r.work_order && r.work_order.state === "PENDING_APPROVAL");
   const label = TOOL_LABELS[msg.name] || msg.name;
-  const recordId = r.work_order_id || r.return_request_id;
+  const recordId = r.work_order_id || r.return_request_id || r.cycle_count_id;
   const detail = recordId ? ` &rarr; ${esc(recordId)}` : "";
   addTimeline(
     human ? "human" : bad ? "warn" : "ok",
@@ -427,7 +466,12 @@ function renderState(s) {
     TARGET_VERIFIED: ["info", "Return SKU verified. Collecting quantity and reason&hellip;"],
     CREATED: ["good", "Return request submitted to AIMS for manager inspection."],
   };
-  const [cls, text] = (workflowFlow === "return" ? returnBanners[s.state] : null)
+  const countBanners = {
+    TARGET_VERIFIED: ["info", "SKU verified. Waiting for your physical count&hellip;"],
+    CREATED: ["good", "Cycle count submitted to AIMS for manager review."],
+  };
+  const flowBanners = workflowFlow === "return" ? returnBanners : workflowFlow === "count" ? countBanners : null;
+  const [cls, text] = (flowBanners ? flowBanners[s.state] : null)
     || BANNERS[s.state]
     || ["info", esc(s.state)];
   $("stateBanner").className = `banner ${cls}`;
@@ -440,7 +484,9 @@ function renderState(s) {
   $("machineBox").innerHTML = target
     ? `<div><span class="tag good">VERIFIED</span> <b>${esc(target.incident_type || "MACHINE")}</b>${identifier ? ` · ${esc(identifier)}` : ""} — ${esc(target.name || target.machine_name || "")}</div>
        <div>${esc(target.location || target.department || "")}</div>`
-    : workflowFlow === "return" ? "No return SKU verified yet." : "No incident target verified yet.";
+    : workflowFlow === "return" ? "No return SKU verified yet."
+      : workflowFlow === "count" ? "No counted SKU verified yet."
+        : "No incident target verified yet.";
 
   const dupKeys = Object.keys(s.duplicate_checks || {});
   const lastDup = dupKeys.length ? s.duplicate_checks[dupKeys[dupKeys.length - 1]] : null;
@@ -495,7 +541,7 @@ function renderState(s) {
   $("createdBox").innerHTML = c
     ? `<div class="alert ${c.state === "CANCELLED" || s.state === "CANCELLED" ? "warn" : "good"}">
          ${appConfig.cmms_mode === "aims" ? "Saved to AIMS: " : "Committed by mock CMMS: "}
-         <b>${esc(c.work_order_id || c.incident_id || c.id || "confirmed")}</b>
+         <b>${esc(c.work_order_id || c.incident_id || c.return_request_id || c.cycle_count_id || c.id || "confirmed")}</b>
          ${c.priority ? `&middot; severity ${esc(c.priority)}` : ""}
          ${s.state === "CANCELLED" ? " &middot; CANCELLED" : ""}
        </div>`

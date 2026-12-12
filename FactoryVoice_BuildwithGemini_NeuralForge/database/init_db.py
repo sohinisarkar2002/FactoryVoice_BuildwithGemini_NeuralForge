@@ -73,7 +73,38 @@ CREATE TABLE IF NOT EXISTS audit_events (
     details       TEXT,
     created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
+
+CREATE TABLE IF NOT EXISTS spare_parts (
+    sku                   TEXT PRIMARY KEY,
+    name                  TEXT NOT NULL,
+    category              TEXT NOT NULL,
+    machine_compatibility TEXT NOT NULL DEFAULT '',
+    quantity_on_hand      INTEGER NOT NULL DEFAULT 0,
+    bin_location          TEXT NOT NULL,
+    unit_cost_usd         REAL NOT NULL DEFAULT 0.0
+);
+
+CREATE TABLE IF NOT EXISTS part_reservations (
+    reservation_id   INTEGER PRIMARY KEY AUTOINCREMENT,
+    sku              TEXT NOT NULL REFERENCES spare_parts(sku),
+    work_order_ref   TEXT,
+    quantity         INTEGER NOT NULL DEFAULT 1,
+    reserved_by      TEXT NOT NULL DEFAULT 'agent',
+    status           TEXT NOT NULL DEFAULT 'RESERVED' CHECK (status IN ('RESERVED','ALLOCATED','CANCELLED')),
+    created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
 """
+
+# (sku, name, category, machine_compatibility, quantity_on_hand, bin_location, unit_cost_usd)
+SEED_SPARE_PARTS = [
+    ("BEARING-6204", "Deep Groove Ball Bearing 6204", "MECHANICAL", "M-12,M-101,M-105", 12, "Bin A-04", 24.50),
+    ("BELT-V-B48", "Heavy-Duty V-Belt B48", "TRANSMISSION", "M-101,M-103", 8, "Bin B-12", 35.00),
+    ("SEAL-HYD-50", "High-Pressure Hydraulic Cylinder Seal 50mm", "HYDRAULICS", "M-102", 5, "Bin C-01", 85.00),
+    ("PUMP-IMPELLER-8", "Centrifugal Pump Impeller 8in", "UTILITIES", "M-105", 2, "Bin U-03", 210.00),
+    ("FUSE-30A-HRC", "Industrial 30A HRC Ceramic Fuse", "ELECTRICAL", "M-12,M-102,M-104", 25, "Bin E-02", 12.00),
+    ("LUBRICANT-ISO68", "Industrial Gear Oil ISO VG 68 (5L)", "CHEMICAL", "M-12,M-102,M-104,M-105", 15, "Bin L-05", 45.00),
+    ("SENSOR-PROX-24V", "Inductive Proximity Sensor 24V NPN", "ELECTRICAL", "M-101,M-103,M-104", 6, "Bin E-08", 68.00),
+]
 
 # (machine_id, name, department, status, location, criticality)
 SEED_MACHINES = [
@@ -140,6 +171,8 @@ def init_db(db_path: str | os.PathLike | None = None, reset: bool = False) -> Pa
         if reset:
             conn.executescript(
                 """
+                DROP TABLE IF EXISTS part_reservations;
+                DROP TABLE IF EXISTS spare_parts;
                 DROP TABLE IF EXISTS audit_events;
                 DROP TABLE IF EXISTS idempotency_keys;
                 DROP TABLE IF EXISTS work_order_notes;
@@ -164,6 +197,12 @@ def init_db(db_path: str | os.PathLike | None = None, reset: bool = False) -> Pa
                     "INSERT INTO work_orders (work_order_id, machine_id, description, categories, state, priority, "
                     "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
                     (wo_id, machine_id, desc, cats, state, priority, created, created),
+                )
+            if conn.execute("SELECT COUNT(*) FROM spare_parts").fetchone()[0] == 0:
+                conn.executemany(
+                    "INSERT INTO spare_parts (sku, name, category, machine_compatibility, quantity_on_hand, bin_location, unit_cost_usd) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    SEED_SPARE_PARTS,
                 )
             conn.execute("COMMIT")
     finally:

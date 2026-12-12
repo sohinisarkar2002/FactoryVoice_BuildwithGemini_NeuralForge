@@ -34,13 +34,55 @@ export class CycleCountController {
 
   /**
    * POST /api/cycle-counts — Viewer submits a physical count.
-   * Body: { itemId, physicalCount, notes? }
+   * Body: { itemId, physicalCount, notes?, source?, sourceRequestId? }
+   * FactoryVoice submissions (source = 'FACTORYVOICE') must carry a sourceRequestId, which
+   * makes the request idempotent: a retry returns the original count instead of a new one.
    */
   static async submit(req: AuthRequest, res: Response) {
     const { itemId, physicalCount, notes } = req.body;
+    const source = req.body.source ?? 'MANUAL';
+    const sourceRequestId = typeof req.body.sourceRequestId === 'string'
+      ? req.body.sourceRequestId.trim() || null
+      : null;
     if (!itemId || !Number.isInteger(physicalCount) || physicalCount < 0) {
       return res.status(400).json({ message: 'itemId and a non-negative integer physicalCount are required.' });
     }
+    if (!['MANUAL', 'FACTORYVOICE'].includes(source)) {
+      return res.status(400).json({ message: 'Invalid cycle count source.' });
+    }
+    if ((source === 'FACTORYVOICE' && (!sourceRequestId || sourceRequestId.length > 150))
+      || (sourceRequestId && source !== 'FACTORYVOICE')) {
+      return res.status(400).json({ message: 'A valid sourceRequestId is required for FactoryVoice counts only.' });
+    }
+    const normalizedNotes = notes ? String(notes).trim() : null;
+    if (normalizedNotes && normalizedNotes.length > 2000) {
+      return res.status(400).json({ message: 'Notes must be 2000 characters or fewer.' });
+    }
+
+    const present = (count: CycleCount, duplicate?: boolean) => ({
+      ...count,
+      sourceRequestId: undefined,
+      ...(duplicate === undefined ? {} : { duplicate }),
+      submittedBy: { id: count.submittedBy.id, name: count.submittedBy.name },
+      reviewedBy: null
+    });
+    const replay = async () => {
+      if (!sourceRequestId) return null;
+      const existing = await ccRepo.findOne({ where: { sourceRequestId }, relations: { item: true, submittedBy: true } });
+      if (!existing) return null;
+      if (existing.submittedBy.id !== req.user!.id) {
+        return res.status(409).json({ message: 'This cycle count request key is already in use.' });
+      }
+      if (existing.item.id !== String(itemId) || existing.physicalCount !== physicalCount) {
+        return res.status(409).json({ message: 'sourceRequestId has already been used for a different cycle count.' });
+      }
+      return res.status(200).json(present(existing, true));
+    };
+    if (sourceRequestId) {
+      const replayed = await replay();
+      if (replayed) return replayed;
+    }
+
     const [item, viewer] = await Promise.all([
       AppDataSource.getRepository(Item).findOneBy({ id: itemId }),
       AppDataSource.getRepository(User).findOneBy({ id: req.user!.id })
@@ -48,16 +90,30 @@ export class CycleCountController {
     if (!item || !viewer) return res.status(404).json({ message: 'Item or user not found.' });
 
     const variance = physicalCount - item.stockLevel;
-    const cc = await ccRepo.save(ccRepo.create({
-      item,
-      submittedBy: viewer,
-      reviewedBy: null,
-      physicalCount,
-      systemCount: item.stockLevel,
-      variance,
-      notes: notes ? String(notes).trim() : null,
-      status: 'SUBMITTED'
-    }));
+    let cc: CycleCount;
+    try {
+      cc = await ccRepo.save(ccRepo.create({
+        item,
+        submittedBy: viewer,
+        reviewedBy: null,
+        physicalCount,
+        systemCount: item.stockLevel,
+        variance,
+        notes: normalizedNotes,
+        source,
+        sourceRequestId,
+        status: 'SUBMITTED'
+      }));
+    } catch (error) {
+      const code = typeof error === 'object' && error !== null
+        ? ('code' in error ? error.code : (error as { driverError?: { code?: unknown } }).driverError?.code)
+        : undefined;
+      if (sourceRequestId && code === '23505') {
+        const replayed = await replay();
+        if (replayed) return replayed;
+      }
+      throw error;
+    }
 
     // Notify managers of the new cycle count
     await createNotification(
@@ -66,7 +122,7 @@ export class CycleCountController {
       { role: 'MANAGER' }
     );
     publishRealtime('cycle-count-submitted', { ccId: cc.id, itemId: item.id, variance });
-    return res.status(201).json({ ...cc, submittedBy: { id: viewer.id, name: viewer.name }, reviewedBy: null });
+    return res.status(201).json({ ...cc, sourceRequestId: undefined, duplicate: false, submittedBy: { id: viewer.id, name: viewer.name }, reviewedBy: null });
   }
 
   /**

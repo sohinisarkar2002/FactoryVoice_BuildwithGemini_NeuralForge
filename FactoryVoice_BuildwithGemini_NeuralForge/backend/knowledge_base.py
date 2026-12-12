@@ -70,10 +70,15 @@ def _section_slug(title: str) -> str:
 
 
 class WarehouseKnowledgeBase:
-    """Search the shared, non-sensitive academic demo playbook."""
+    """Search the shared, non-sensitive academic demo playbook or Vertex AI Search Enterprise Store."""
 
-    def __init__(self, path: Path = DEFAULT_PLAYBOOK_PATH):
+    def __init__(self, path: Path = DEFAULT_PLAYBOOK_PATH, data_store_id: str | None = None):
         self.path = path
+        try:
+            from backend.semantic_search import VertexGroundingClient
+        except ImportError:
+            from FactoryVoice_BuildwithGemini_NeuralForge.backend.semantic_search import VertexGroundingClient  # type: ignore
+        self.grounding_client = VertexGroundingClient(data_store_id=data_store_id)
 
     def search(self, query: str = "") -> dict:
         normalized_query = str(query or "").strip()
@@ -85,6 +90,15 @@ class WarehouseKnowledgeBase:
                 "message": f"Search queries must be {MAX_QUERY_LENGTH} characters or fewer.",
             }
 
+        # Check Vertex AI Search Enterprise Grounding if enabled
+        if self.grounding_client.is_enterprise_enabled():
+            v_res = self.grounding_client.search_enterprise_corpus(normalized_query)
+            if v_res.get("status") == "OK":
+                return v_res
+
+        return self._search_local(normalized_query)
+
+    def _search_local(self, normalized_query: str) -> dict:
         query_tokens = list(dict.fromkeys(_tokens(normalized_query)))
         if not query_tokens:
             return {"status": "VALIDATION_ERROR", "message": "The query has no searchable terms."}

@@ -166,11 +166,24 @@ Full-stack inventory management application built with **React** (frontend) and 
 
 | Role | Key capabilities |
 |---|---|
-| **Admin** | Full CRUD on items, locations, and suppliers; approve/reject incoming EDI orders and user-account requests; manage quarantine dead-letter queue; view audit trail and low-stock alerts; upload images; advance purchase order status; analytics dashboard; create warehouse locations |
-| **Manager** | Create and update inventory; record stock movements (IN/OUT/TRANSFER) with reason codes; release Admin-approved orders to the warehouse floor; resolve floor incidents and RMAs; review and approve cycle counts; view audit trail and low-stock alerts; advance purchase orders |
-| **Viewer** | Read-only inventory directory with bin locator; claim and complete pick tasks; submit floor incident reports; file RMA returns; submit cycle count physical counts; export pick lists and blind-audit sheets; scan barcodes/QR codes |
+| **Admin** | Full CRUD on items, locations, and suppliers; approve/reject incoming EDI orders and user-account requests; manage quarantine dead-letter queue; view audit trail and low-stock alerts; upload images; advance purchase order status; analytics dashboard; create warehouse locations. **Gemini copilots:** AI purchase-order drafting, EDI quarantine fixer, and *Ask FactoryVoice* (read-only natural-language questions) |
+| **Manager** | Create and update inventory; record stock movements (IN/OUT/TRANSFER) with reason codes; release Admin-approved orders to the warehouse floor; resolve floor incidents and RMAs; review and approve cycle counts; view audit trail and low-stock alerts; advance purchase orders. **Gemini copilots:** incident triage, cycle-count variance explainer, RMA disposition suggestion |
+| **Viewer** | Read-only inventory directory with bin locator; claim and complete pick tasks; submit floor incident reports; file RMA returns; submit cycle count physical counts (manually or by voice through FactoryVoice); export pick lists and blind-audit sheets; scan barcodes/QR codes |
 
 All role checks are enforced at the **API layer** via `authorizeRole` middleware â€” removing frontend code does not bypass permissions.
+
+### Gemini copilots (`/api/ai/*`)
+
+The AI is advisory only: it proposes, a human confirms, and writes go through the existing role-checked endpoints. Each feature has a deterministic rules fallback, model output is validated and clamped, and stock and money figures are computed in code. Configure it in `server/.env`:
+
+| Variable | Purpose |
+|---|---|
+| `AI_PROJECT_ID` (or `PROJECT_ID` / `GOOGLE_CLOUD_PROJECT`) | Google Cloud project for Vertex AI. Unset means rules fallbacks only |
+| `AI_LOCATION` | Vertex AI region (optional) |
+| `AI_MODEL` | Gemini model (optional, default `gemini-2.5-flash`) |
+| `AI_DISABLED` | `true` forces the rules fallbacks |
+
+Authentication uses Application Default Credentials; on Cloud Run, grant the service account the Vertex AI User role. `GET /api/ai/status` reports whether the model is configured. The cycle-count voice flow needs the migration `1797300000000-FactoryVoiceCycleCounts` (`npm run migration:run`).
 
 ---
 

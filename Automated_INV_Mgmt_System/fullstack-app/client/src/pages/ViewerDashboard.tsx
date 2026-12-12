@@ -145,16 +145,20 @@ const [incidentReportingMode, setIncidentReportingMode] =
   useState<'manual' | 'voice' | null>(null);
   const factoryVoiceFrame = useRef<HTMLIFrameElement>(null);
   const returnFactoryVoiceFrame = useRef<HTMLIFrameElement>(null);
+  const countFactoryVoiceFrame = useRef<HTMLIFrameElement>(null);
   const factoryVoiceUrl = import.meta.env.VITE_FACTORYVOICE_URL || 'http://localhost:8000';
   const factoryVoiceOrigin = new URL(factoryVoiceUrl, window.location.origin).origin;
   const returnFactoryVoiceUrl = new URL(factoryVoiceUrl, window.location.origin);
   returnFactoryVoiceUrl.searchParams.set('flow', 'return');
+  const countFactoryVoiceUrl = new URL(factoryVoiceUrl, window.location.origin);
+  countFactoryVoiceUrl.searchParams.set('flow', 'count');
 
   // RMA filing state
   const [isRmaModalOpen, setIsRmaModalOpen] = useState(false);
   const [rmaForm, setRmaForm] = useState({ itemId: '', quantity: 1, reason: '' });
   const [rmaSku, setRmaSku] = useState('');
   const [isReturnVoiceOpen, setIsReturnVoiceOpen] = useState(false);
+  const [isCountVoiceOpen, setIsCountVoiceOpen] = useState(false);
   const [myRmas, setMyRmas] = useState<RMA[]>([]);
   const [isCycleCountModalOpen, setIsCycleCountModalOpen] = useState(false);
   const [cycleCountForm, setCycleCountForm] = useState({ itemId: '', physicalCount: '', notes: '' });
@@ -356,6 +360,26 @@ const [incidentReportingMode, setIncidentReportingMode] =
     window.addEventListener('message', handleFactoryVoiceMessage);
     return () => window.removeEventListener('message', handleFactoryVoiceMessage);
   }, [factoryVoiceOrigin, isReturnVoiceOpen, token, fetchReturnsAndCounts]);
+
+  useEffect(() => {
+    if (!isCountVoiceOpen || !token) return;
+    const handleFactoryVoiceMessage = (event: MessageEvent) => {
+      if (
+        event.origin !== factoryVoiceOrigin
+        || event.source !== countFactoryVoiceFrame.current?.contentWindow
+      ) return;
+      if (event.data?.type === 'factoryvoice-ready') {
+        countFactoryVoiceFrame.current?.contentWindow?.postMessage(
+          { type: 'factoryvoice-auth', token },
+          factoryVoiceOrigin
+        );
+      } else if (event.data?.type === 'factoryvoice-count-submitted') {
+        void fetchReturnsAndCounts();
+      }
+    };
+    window.addEventListener('message', handleFactoryVoiceMessage);
+    return () => window.removeEventListener('message', handleFactoryVoiceMessage);
+  }, [factoryVoiceOrigin, isCountVoiceOpen, token, fetchReturnsAndCounts]);
 
   useEffect(() => {
     if (token && user?.role === 'VIEWER') fetchInventory();
@@ -1167,7 +1191,36 @@ const [incidentReportingMode, setIncidentReportingMode] =
 
         {activeTab === 'counts' && (
           <div className="px-4 py-2 sm:px-0">
-            <div className="flex justify-between items-center mb-6"><div><h2 className="text-2xl font-semibold text-gray-800">Cycle Counts</h2><p className="text-sm text-gray-500 mt-1">Submit a physical count; management reviews it before inventory is adjusted.</p></div><button onClick={() => setIsCycleCountModalOpen(true)} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-semibold flex items-center gap-2"><CheckCircle size={18} /> Submit Count</button></div>
+            <div className="flex justify-between items-center mb-6"><div><h2 className="text-2xl font-semibold text-gray-800">Cycle Counts</h2><p className="text-sm text-gray-500 mt-1">Submit a physical count; management reviews it before inventory is adjusted.</p></div>
+              <div className="flex gap-2">
+                <button onClick={() => setIsCountVoiceOpen(open => !open)} className="bg-violet-600 hover:bg-violet-700 text-white px-4 py-2 rounded-md text-sm font-semibold flex items-center gap-2"><Play size={18} /> FactoryVoice</button>
+                <button onClick={() => setIsCycleCountModalOpen(true)} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-md text-sm font-semibold flex items-center gap-2"><CheckCircle size={18} /> Submit Count</button>
+              </div>
+            </div>
+            {isCountVoiceOpen && (
+              <div className="bg-white border border-gray-200 rounded-lg shadow-sm p-5 mb-6">
+                <div className="flex justify-between items-center mb-3">
+                  <div>
+                    <h3 className="text-lg font-bold text-gray-800">FactoryVoice Cycle Count Assistant</h3>
+                    <p className="text-sm text-gray-500">Say the SKU and the quantity you physically counted. The system stock is never read out.</p>
+                  </div>
+                  <button onClick={() => setIsCountVoiceOpen(false)} className="text-sm text-gray-500 hover:text-gray-800">Close</button>
+                </div>
+                <iframe
+                  ref={countFactoryVoiceFrame}
+                  src={countFactoryVoiceUrl.toString()}
+                  title="FactoryVoice cycle count assistant"
+                  allow="microphone; autoplay"
+                  referrerPolicy="strict-origin"
+                  onLoad={() => countFactoryVoiceFrame.current?.contentWindow?.postMessage(
+                    { type: 'factoryvoice-auth', token },
+                    factoryVoiceOrigin
+                  )}
+                  className="w-full rounded-md border border-gray-200"
+                  style={{ height: 'min(900px, 85vh)' }}
+                />
+              </div>
+            )}
             <div className="bg-white shadow-sm rounded-lg border border-gray-200 overflow-hidden"><table className="min-w-full divide-y divide-gray-200"><thead className="bg-gray-50"><tr><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Item</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">System</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Physical</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Variance</th><th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th></tr></thead><tbody className="divide-y divide-gray-200">{cycleCounts.length === 0 ? <tr><td colSpan={5} className="px-6 py-12 text-center text-gray-500">No cycle counts submitted.</td></tr> : cycleCounts.map(count => <tr key={count.id}><td className="px-6 py-4 text-sm font-semibold">{count.item.sku}<div className="font-normal text-gray-500">{count.item.name}</div></td><td className="px-6 py-4 text-sm">{count.systemCount}</td><td className="px-6 py-4 text-sm">{count.physicalCount}</td><td className={`px-6 py-4 text-sm font-semibold ${count.variance === 0 ? 'text-gray-600' : count.variance > 0 ? 'text-green-700' : 'text-red-700'}`}>{count.variance > 0 ? '+' : ''}{count.variance}</td><td className="px-6 py-4 text-sm"><span className="px-2 py-1 rounded text-xs font-bold bg-blue-100 text-blue-800">{count.status}</span></td></tr>)}</tbody></table></div>
           </div>
         )}

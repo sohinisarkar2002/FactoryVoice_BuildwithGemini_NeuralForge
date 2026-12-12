@@ -7,7 +7,7 @@ import {
   ShieldCheck, RefreshCw, XCircle, Package, BarChart3,
   AlertTriangle, RotateCcw, Trash2, Download, ChevronDown, ChevronUp, Info,
   MapPin, Truck, ClipboardList, RotateCw, CheckSquare, Building2, Users, PlusCircle,
-  TrendingUp, Activity, Edit2
+  TrendingUp, Activity, Edit2, Sparkles
 } from 'lucide-react';
 import {
   BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
@@ -16,6 +16,7 @@ import {
 import InventoryMetrics from '../components/InventoryMetrics';
 import NotificationBell from '../components/NotificationBell';
 import { useDashboardRealtime } from '../hooks/useDashboardRealtime';
+import { AskFactoryVoicePanel, PoSuggestionsPanel, QuarantineFixBox } from '../components/AiAssist';
 
 interface Item {
   id: string;
@@ -128,7 +129,7 @@ interface PendingUser {
 export default function AdminDashboard() {
   const navigate = useNavigate();
 
-  const [activeTab, setActiveTab] = useState<'inventory' | 'orders' | 'quarantine' | 'audit' | 'suppliers' | 'users' | 'locations' | 'analytics'>('inventory');
+  const [activeTab, setActiveTab] = useState<'inventory' | 'orders' | 'quarantine' | 'audit' | 'suppliers' | 'users' | 'locations' | 'analytics' | 'ask'>('inventory');
 
   const [items, setItems] = useState<Item[]>([]);
   const [loading, setLoading] = useState(true);
@@ -753,6 +754,7 @@ export default function AdminDashboard() {
             { key: 'audit',      label: 'Audit Trail & RMAs',          icon: <BarChart3 size={15} />, badge: rmas.filter(r => r.status === 'PENDING_INSPECTION').length, badgeClass: 'bg-amber-100 text-amber-800' },
             { key: 'locations',  label: 'Warehouse Locations',         icon: <Building2 size={15} />, badge: locations.length, badgeClass: 'bg-slate-100 text-slate-600' },
             { key: 'analytics',  label: 'Analytics',                   icon: <TrendingUp size={15} /> },
+            { key: 'ask',        label: 'Ask FactoryVoice',            icon: <Sparkles size={15} /> },
           ].map(t => (
             <button key={t.key} onClick={() => setActiveTab(t.key as typeof activeTab)}
               className={`sidebar-item${activeTab === t.key ? ' active' : ''}`}>
@@ -1157,6 +1159,7 @@ export default function AdminDashboard() {
                             <span>This file references a SKU that does not exist in the inventory directory. Switch to the <strong>Inventory</strong> tab, create the item, then click <strong>Re-queue</strong> below.</span>
                           </div>
                         )}
+                        <QuarantineFixBox entryId={err.id} token={token} onApplied={fetchQuarantinedErrors} />
                         <p className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-1">Raw File Payload</p>
                         <pre className="bg-gray-900 text-green-400 text-[11px] font-mono rounded-md p-3 overflow-x-auto whitespace-pre-wrap break-words max-h-56 mb-4">{err.rawPayload || '(empty)'}</pre>
                         <div className="flex items-center justify-end gap-2">
@@ -1217,6 +1220,8 @@ export default function AdminDashboard() {
                   </div>
                 )}
               </div>
+
+              <PoSuggestionsPanel token={token} onCreated={fetchPurchaseOrders} />
 
               {/* Purchase Orders section */}
               <div className="bg-white p-6 rounded-lg shadow-sm border border-gray-200">
@@ -1506,6 +1511,9 @@ export default function AdminDashboard() {
               </div>
             </div>
           )}
+
+          {/* ===== TAB: ASK FACTORYVOICE ===== */}
+          {activeTab === 'ask' && <AskFactoryVoicePanel token={token} />}
 
           {/* ===== TAB: ANALYTICS ===== */}
           {activeTab === 'analytics' && (

@@ -3,9 +3,11 @@
 import pytest
 
 from FactoryVoice_BuildwithGemini_NeuralForge.backend.workflow import (
+    AimsCycleCountWorkflowSession,
     AimsWorkflowSession,
     AimsReturnWorkflowSession,
     WorkflowSession,
+    aims_cycle_count_tool_declarations,
     aims_return_tool_declarations,
     aims_tool_declarations,
     classify_confirmation,
@@ -204,10 +206,12 @@ def test_snapshot_is_json_serialisable(wf):
 
 
 class FakeAimsAdapter:
-    def __init__(self, duplicate=False):
+    def __init__(self, duplicate=False, past_resolutions=None):
         self.duplicate = duplicate
         self.created = []
         self.return_requests = []
+        self.cycle_counts = []
+        self.past_resolutions = past_resolutions or []
 
     def lookup_machine(self, code):
         return {
@@ -237,8 +241,9 @@ class FakeAimsAdapter:
                     "resolution": None,
                 }],
                 "other_open": [],
+                "past_resolutions": self.past_resolutions,
             }
-        return {"status": "NO_MATCH", "matches": [], "other_open": []}
+        return {"status": "NO_MATCH", "matches": [], "other_open": [], "past_resolutions": self.past_resolutions}
 
     def prepare_work_order(self, payload):
         return {
@@ -280,6 +285,24 @@ class FakeAimsAdapter:
             "status": "CREATED",
             "return_request_id": "return-request-id",
         }
+
+    def prepare_cycle_count(self, sku, physical_count, notes=""):
+        return {
+            "status": "PREPARED",
+            "proposal": {
+                "item_id": "item-id",
+                "sku": sku,
+                "item_name": "Packing tape",
+                "physical_count": physical_count,
+                "notes": notes,
+            },
+            "payload_hash": "count-payload-hash",
+            "confirmation_token": "signed-count",
+        }
+
+    def create_cycle_count(self, payload, idempotency_key, confirmation_token):
+        self.cycle_counts.append((payload, idempotency_key, confirmation_token))
+        return {"status": "CREATED", "cycle_count_id": "cycle-count-id"}
 
     def record_event(self, *_args, **_kwargs):
         return {"status": "OK"}
@@ -332,6 +355,47 @@ def test_aims_return_requires_readback_and_explicit_confirmation():
     assert adapter.return_requests[0][0]["quantity"] == 2
     assert adapter.return_requests[0][0]["reason"] == "Damaged packaging"
     assert {tool["name"] for tool in aims_return_tool_declarations()} == set(workflow.tool_mapping())
+
+
+def test_aims_cycle_count_requires_readback_and_explicit_confirmation():
+    adapter = FakeAimsAdapter()
+    workflow = AimsCycleCountWorkflowSession(adapter)
+    workflow.language = "English"
+    assert workflow.lookup_count_sku("SKU-22")["status"] == "VERIFIED"
+    proposal = workflow.propose_cycle_count("SKU-22", 0, "Rack C")
+    assert proposal["status"] == "PROPOSED"
+    assert "system" not in proposal["readback_text"].lower()
+    assert adapter.cycle_counts == []
+    assert workflow.confirm_and_create_work_order(proposal["proposal_id"])["status"] == "BLOCKED"
+
+    workflow.note_assistant_turn_complete()
+    operator_says(workflow, "Yes, submit it")
+    result = workflow.confirm_and_create_work_order(proposal["proposal_id"], "Yes, submit it")
+
+    assert result["status"] == "CREATED"
+    assert result["cycle_count_id"] == "cycle-count-id"
+    assert adapter.cycle_counts[0][0]["physical_count"] == 0
+    assert adapter.cycle_counts[0][1].startswith(workflow.session_id)
+    assert {tool["name"] for tool in aims_cycle_count_tool_declarations()} == set(workflow.tool_mapping())
+
+
+def test_aims_cycle_count_rejects_unverified_sku_and_bad_counts():
+    workflow = AimsCycleCountWorkflowSession(FakeAimsAdapter())
+    assert workflow.propose_cycle_count("SKU-22", 3)["status"] == "BLOCKED"
+    workflow.lookup_count_sku("SKU-22")
+    assert workflow.propose_cycle_count("SKU-22", -1)["status"] == "VALIDATION_ERROR"
+    assert workflow.propose_cycle_count("SKU-22", True)["status"] == "VALIDATION_ERROR"
+
+
+def test_aims_cycle_count_declined_confirmation_never_creates():
+    adapter = FakeAimsAdapter()
+    workflow = AimsCycleCountWorkflowSession(adapter)
+    workflow.lookup_count_sku("SKU-22")
+    proposal = workflow.propose_cycle_count("SKU-22", 12)
+    workflow.note_assistant_turn_complete()
+    operator_says(workflow, "No, wait, I will recount")
+    assert workflow.confirm_and_create_work_order(proposal["proposal_id"])["status"] == "NOT_CONFIRMED"
+    assert adapter.cycle_counts == []
 
 
 def test_aims_return_cannot_prepare_unverified_sku():
@@ -388,3 +452,14 @@ def test_aims_confirmation_is_blocked_until_readback_finishes():
     assert workflow.confirm_and_create_work_order(proposal["proposal_id"])["status"] == "BLOCKED"
     operator_says(workflow, "Yes")
     assert workflow.confirm_and_create_work_order(proposal["proposal_id"])["status"] == "CREATED"
+
+
+def test_aims_past_resolution_suggestion_instruction():
+    adapter = FakeAimsAdapter(past_resolutions=[
+        {"incident_id": "prev-1", "resolution_note": "Re-tensioned drive belt", "resolved_at": "2026-12-06"}
+    ])
+    workflow = AimsWorkflowSession(adapter)
+    workflow.lookup_incident_target("MACHINE", "M102")
+    res = workflow.check_open_incidents("MACHINE", "M102", ["OVERHEATING"], "Belt slipping")
+    assert res["status"] == "NO_MATCH"
+    assert "Re-tensioned drive belt" in res["instruction"]

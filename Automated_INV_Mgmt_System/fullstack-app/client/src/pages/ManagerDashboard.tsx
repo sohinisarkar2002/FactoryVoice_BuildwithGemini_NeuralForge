@@ -7,6 +7,7 @@ import { History as HistoryIcon, ShieldAlert, CheckCircle2, Package, BarChart3, 
 import InventoryMetrics from '../components/InventoryMetrics';
 import NotificationBell from '../components/NotificationBell';
 import { useDashboardRealtime } from '../hooks/useDashboardRealtime';
+import { IncidentTriageBox, CycleCountAdviceBox, RmaAdviceBox } from '../components/AiAssist';
 
 interface Item {
   id: string;
@@ -1165,6 +1166,7 @@ export default function ManagerDashboard() {
           <div className="bg-white p-8 rounded-lg w-full max-w-md shadow-xl">
             <h3 className="text-lg font-bold mb-1">Resolve Incident</h3>
             <p className="text-sm text-gray-500 mb-4">Reported Against: <span className="font-mono font-semibold">{incidentResolveModal.sku}</span></p>
+            <IncidentTriageBox incidentId={incidentResolveModal.id} token={token} onUseNote={note => setIncidentNote(note.slice(0, 1000))} />
             <p className="text-sm text-violet-700 mb-4">The incident will remain open until its original reporter confirms the fix.</p>
             <form onSubmit={handleResolveIncident} className="space-y-3">
               <textarea placeholder="Resolution note (optional — sent to the reporter)" value={incidentNote} onChange={(e) => setIncidentNote(e.target.value)} maxLength={1000} className="w-full border border-gray-300 rounded p-2 h-24" />
@@ -1198,6 +1200,7 @@ export default function ManagerDashboard() {
           <div className="bg-white p-8 rounded-lg w-full max-w-md shadow-xl">
             <h3 className="text-lg font-bold mb-1">Resolve RMA</h3>
             <p className="text-sm text-gray-500 mb-4">SKU: <span className="font-mono font-semibold">{rmaResolveModal.sku}</span></p>
+            <RmaAdviceBox rmaId={rmaResolveModal.id} token={token} onUse={(status, note) => setRmaResolution({ status, note })} />
             <form onSubmit={handleRmaResolve} className="space-y-3">
               <select value={rmaResolution.status} onChange={(e) => setRmaResolution({ ...rmaResolution, status: e.target.value as 'RESTOCKED' | 'DAMAGED_SCRAPPED' })} className="w-full border border-gray-300 rounded p-2">
                 <option value="RESTOCKED">RESTOCKED — return units to inventory</option>
@@ -1246,6 +1249,7 @@ export default function ManagerDashboard() {
               </span>
               {ccReviewModal.variance !== 0 && <span className="text-xs text-gray-400 ml-1">(approving will adjust stock by this amount)</span>}
             </p>
+            <CycleCountAdviceBox cycleCountId={ccReviewModal.id} token={token} onUseNote={setCcReviewNote} />
             <form onSubmit={(e) => handleCcReview(e, 'APPROVED')} className="space-y-3">
               <textarea placeholder="Review note (optional — sent to the submitting viewer)" value={ccReviewNote} onChange={e => setCcReviewNote(e.target.value)} className="w-full border border-gray-300 rounded p-2 h-20" />
               <div className="flex justify-end gap-2">

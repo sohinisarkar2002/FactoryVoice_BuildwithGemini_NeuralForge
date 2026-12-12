@@ -47,6 +47,6 @@ the standalone mock demo.
 See the project [README](../README.md) for all settings, integration steps, testing, and deployment guidance. Never
 commit `.env`, AIMS tokens, or confirmation secrets.
 
-The repository's latest full test run completed with **105 passed**. Manual live-voice testing is reported by the
+The repository's latest full test run completed with **133 passed**. Manual live-voice testing is reported by the
 project team; repeatable per-language accuracy, noise-resilience, and latency benchmark results are not yet published.
 The dashboard's AIMS summaries have not been verified against a live AIMS browser session in this test run.

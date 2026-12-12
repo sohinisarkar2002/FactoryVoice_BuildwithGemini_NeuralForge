@@ -22,6 +22,7 @@ export type CycleCountStatus = 'SUBMITTED' | 'APPROVED' | 'REJECTED';
 @Entity({ name: 'cycle_counts' })
 @Check('"physicalCount" >= 0')
 @Check('"status" IN (\'SUBMITTED\', \'APPROVED\', \'REJECTED\')')
+@Check('CHK_cycle_counts_source', `"source" IN ('MANUAL', 'FACTORYVOICE')`)
 export class CycleCount {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
@@ -53,6 +54,14 @@ export class CycleCount {
 
   @Column({ type: 'text', nullable: true })
   notes!: string | null;
+
+  @Column({ type: 'varchar', default: 'MANUAL' })
+  source!: 'MANUAL' | 'FACTORYVOICE';
+
+  // Identifies a FactoryVoice submission so a retry cannot create a second count.
+  @Index('IDX_cycle_counts_sourceRequestId', { unique: true })
+  @Column({ type: 'varchar', length: 150, nullable: true })
+  sourceRequestId!: string | null;
 
   @Index()
   @Column({ type: 'varchar', default: 'SUBMITTED' })

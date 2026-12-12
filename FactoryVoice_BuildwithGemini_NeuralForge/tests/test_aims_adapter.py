@@ -44,6 +44,8 @@ def adapter():
             return httpx.Response(201, json={"id": f"incident-{len(calls)}", "status": "PENDING_REVIEW"})
         if request.url.path == "/api/rma" and request.method == "POST":
             return httpx.Response(201, json={"id": "return-request-1", "status": "PENDING_INSPECTION"})
+        if request.url.path == "/api/cycle-counts" and request.method == "POST":
+            return httpx.Response(201, json={"id": "cycle-count-1", "status": "SUBMITTED"})
         return httpx.Response(404, json={"message": "Not found"})
 
     client = httpx.Client(
@@ -331,3 +333,37 @@ def test_factoryvoice_return_request_rejects_changed_proposal(adapter):
 
     assert result["status"] == "CONFIRMATION_INVALID"
     assert not any(call.url.path == "/api/rma" for call in adapter.calls)
+
+
+def test_factoryvoice_cycle_count_submits_blind_count_with_retry_key(adapter):
+    assert adapter.lookup_item("SKU-22")["status"] == "VERIFIED"
+    proposal = adapter.prepare_cycle_count("SKU-22", 14, "Rack C")
+    assert proposal["status"] == "PREPARED"
+
+    result = adapter.create_cycle_count(
+        proposal["proposal"],
+        "count-session-request-1",
+        proposal["confirmation_token"],
+    )
+    assert result == {"status": "CREATED", "cycle_count_id": "cycle-count-1"}
+    request = next(call for call in reversed(adapter.calls) if call.url.path == "/api/cycle-counts")
+    assert json.loads(request.content) == {
+        "itemId": "item-id",
+        "physicalCount": 14,
+        "notes": "Rack C",
+        "source": "FACTORYVOICE",
+        "sourceRequestId": "count-session-request-1",
+    }
+
+
+def test_factoryvoice_cycle_count_rejects_changed_proposal_and_bad_counts(adapter):
+    adapter.lookup_item("SKU-22")
+    assert adapter.prepare_cycle_count("SKU-22", -1)["status"] == "VALIDATION_ERROR"
+    assert adapter.prepare_cycle_count("SKU-99", 1)["status"] == "NOT_FOUND"
+    proposal = adapter.prepare_cycle_count("SKU-22", 14)
+    changed = {**proposal["proposal"], "physical_count": 40}
+
+    result = adapter.create_cycle_count(changed, "count-session-request-2", proposal["confirmation_token"])
+
+    assert result["status"] == "CONFIRMATION_INVALID"
+    assert not any(call.url.path == "/api/cycle-counts" for call in adapter.calls)

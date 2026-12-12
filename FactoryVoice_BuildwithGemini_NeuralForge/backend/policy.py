@@ -81,9 +81,15 @@ def approval_policy(priority: str, criticality: str) -> tuple[bool, str | None]:
 def find_duplicates(open_orders: list[dict], categories: list[str], symptoms: str) -> tuple[list[dict], list[dict]]:
     """Split open tickets of one machine into (semantic duplicates, other open tickets).
 
-    A ticket is a likely duplicate if it shares a fault category with the new report, or if the
-    free-text descriptions overlap strongly (Jaccard >= 0.4). Closed tickets never reach this function.
+    A ticket is a likely duplicate if it shares a fault category with the new report, if the
+    free-text descriptions overlap strongly (Jaccard >= 0.4), or if cross-lingual semantic concept similarity >= 0.35.
+    Closed tickets never reach this function.
     """
+    try:
+        from backend.semantic_search import SemanticVectorSearch
+    except ImportError:
+        from FactoryVoice_BuildwithGemini_NeuralForge.backend.semantic_search import SemanticVectorSearch  # type: ignore
+
     new_cats = set(categories)
     new_tokens = tokens(symptoms)
     dups, others = [], []
@@ -93,10 +99,13 @@ def find_duplicates(open_orders: list[dict], categories: list[str], symptoms: st
         shared = (new_cats & wo_cats) - {"OTHER"}
         union = new_tokens | wo_tokens
         jaccard = len(new_tokens & wo_tokens) / len(union) if union else 0.0
+        sem_sim = SemanticVectorSearch.compute_similarity(symptoms, wo.get("description", ""))
         if shared:
             dups.append({**wo, "match_reason": f"same fault category: {', '.join(sorted(shared))}"})
         elif jaccard >= 0.4:
             dups.append({**wo, "match_reason": f"similar description (overlap {jaccard:.0%})"})
+        elif sem_sim >= 0.35:
+            dups.append({**wo, "match_reason": f"cross-lingual semantic match ({sem_sim:.0%})"})
         else:
             others.append(wo)
     return dups, others

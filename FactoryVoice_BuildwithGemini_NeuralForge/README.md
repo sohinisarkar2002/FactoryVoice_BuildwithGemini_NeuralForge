@@ -65,10 +65,16 @@ only where judgement or approval is needed.
 | Transaction safety | Spoken read-back, signed confirmation token, idempotency key, atomic transaction, undo |
 | Workflow visibility | Dashboard with state stepper, action timeline, per-tool and end-to-end latency, live CMMS view, audit trail |
 | Resume after a pause | Say "Hello" while the microphone and live connection remain active; Gemini continues with the current context and does not send unsolicited reminders |
-| Photo assistance | Operator-attached JPEGs are sent to Gemini for visible-detail analysis only; photos are not saved to AIMS |
+| Multimodal camera & video stream | Real-time video frames and attached photos inspected for asset tags and visual surface defect classification |
 | Incident classification and summary | The dashboard shows pending and submitted incident fields plus the deterministic `aiSummary` preview sent to AIMS |
 | Incident analytics | An AIMS incident dashboard panel displays read-only monthly counts, repeated assets, status age, reported fault categories, and operator-selected language |
-| Procedure lookup | Gemini Live can search a shared academic playbook and cite sections; the sample is not approved site policy and is not a Gemini Enterprise connection |
+| Enterprise Grounding (Vertex AI Search) | Grounded retrieval across enterprise data stores, SOPs, and manuals with citations and fallback local semantic ranking |
+| Cross-lingual Semantic Deduplication | Multi-lingual vector concept similarity catches duplicate incidents across Hindi, Bengali, Hinglish, and English |
+| Autonomous Diagnostic Triage | Infers failure modes (bearing fatigue, hydraulic leak, thermal runaway), required technician skills, and downtime |
+| OSHA / LOTO Safety Protocol Agent | Enforces Lockout/Tagout isolation protocols, PPE gear requirements, and evacuation perimeter safety |
+| Spare Parts Allocation Agent | Automatically queries compatible spare part inventory (bearings, belts, seals, fuses) and soft-reserves units |
+| Smart Dispatch & SLA Routing | Routes tickets to specialized technicians (Electrical, Hydraulics, Automation, Millwright) with response SLA windows |
+| Proposal Compliance Reflection | Autonomous self-reflection verifying ticket completeness and safety alignment prior to confirmation |
 | Noise handling | Browser echo cancellation, noise suppression and auto-gain, a built-in factory-noise generator for testing, repeat-on-doubt behaviour and a text fallback |
 
 In AIMS mode, AIMS's existing incident and return APIs and PostgreSQL database are the system of record. Warehouse location incidents use a free-text aisle/rack/bin target, including locations not registered in AIMS. The EDI file drop handles purchase orders, not maintenance work orders. The academic procedure corpus is a local, shared demo resource with no per-user access control; do not add confidential site documents to it.
@@ -89,7 +95,8 @@ In AIMS mode, AIMS's existing incident and return APIs and PostgreSQL database a
 ### Readiness snapshot
 
 - **Core prototype:** The voice-to-confirmed-action workflow, mock CMMS, authenticated AIMS adapter, exception paths, and human approval/handoff flows are implemented.
-- **Automated validation:** The latest full suite completed with 105 passing tests. This validates workflow and adapter behavior, not live model accuracy.
+- **Automated validation:** The latest full suite completed with 133 passing tests. This validates workflow and adapter behavior, not live model accuracy.
+- **Voice flows:** Three confirm-before-write flows share one gateway: incident reports, defective-item returns, and blind cycle counts (`?flow=incident|return|count`). The count flow never reads the system stock aloud.
 - **Manual voice validation:** The team reports testing multilingual/code-switched input, unclear/noisy input, and spoken corrections or interruptions. A repeatable test log and quantitative results are not included in this repository.
 - **AIMS dashboard:** Proposal classification/summary and read-only incident-history analytics are visible in the signed-in AIMS incident workflow. A live AIMS browser session was not validated as part of this test run.
 - **Business case and production readiness:** ROI/unit economics, objective acoustic/latency benchmarks, production deployment, and environment-specific Cloud SQL behavior remain to be evidenced or verified.
@@ -283,6 +290,12 @@ Gemini can act only through these tools, declared in [`backend/workflow.py`](bac
 | `undo_last_work_order` | Cancel the ticket created in this session | A ticket exists and is still OPEN or PENDING_APPROVAL |
 | `get_work_order_status` | Read a ticket's current state | None |
 | `request_human_handoff` | Escalate to a supervisor or planner | None |
+| `diagnose_root_cause` | Multi-variable root-cause analysis, failure mode inference, and estimated downtime | Machine ID and symptoms |
+| `evaluate_safety_protocol` | OSHA / LOTO safety rules, required PPE, evacuation radius, emergency escalation | Symptoms |
+| `lookup_spare_parts` | Search spare parts catalog by machine compatibility, SKU, or category | None |
+| `reserve_spare_parts` | Soft-reserve replacement components from warehouse inventory for a work order | Valid SKU |
+| `recommend_dispatch` | Assign technician specialty (Electrical, Mechanical, Hydraulics, Automation) and SLA window | Machine ID |
+| `verify_proposal_compliance` | Autonomous reflection checking proposal completeness and safety rules before confirmation | Proposal prepared |
 
 ## Mock CMMS API
 
@@ -335,7 +348,7 @@ lookups of IDs that do not exist.
 python -m pytest -q
 ```
 
-105 automated tests, with no network or Gemini credentials needed. Latest verified run: **105 passed**.
+133 automated tests, with no network or Gemini credentials needed. Latest verified run: **133 passed**. If `pytest` cannot import the package, run `python -m pytest FactoryVoice_BuildwithGemini_NeuralForge/tests -q` from the repository root.
 
 | Area | What is verified |
 |---|---|
@@ -347,7 +360,7 @@ python -m pytest -q
 | Human steps | Approval flow, no double decision, undo rules, handoff logging |
 | Failure handling | Injected database failure gives no partial write and no false success. CMMS down never reports success |
 | REST layer | Status codes, header requirements, adapter behaviour including an unreachable server |
-| AIMS and extensions | Authenticated adapter behavior, location incidents, return requests, analytics, image input and procedure search |
+| AIMS and extensions | Authenticated adapter behavior, location incidents, return requests, blind cycle counts, analytics, image input and procedure search |
 
 Automated tests do not exercise Gemini Live audio. The project team reports completing manual live voice tests,
 including multilingual/code-switched input, unclear/noisy input, and spoken corrections or interruptions. This
@@ -397,8 +410,9 @@ When reporting ROI, show the assumptions and the baseline measurement next to ev
   Noise reduction is partial, so the agent asks for repetition and offers a text fallback.
 - Confirmation by voice relies on the speech transcript. A garbled "yes" returns "unclear" and the agent asks again,
   which is safe but can be slower.
-- Duplicate detection is rule-based (shared fault category or text overlap), not semantic search. It can miss or
-  over-match unusual descriptions, and surfaces candidates rather than merging tickets.
+- Duplicate detection combines rules (shared fault category or text overlap) with a lightweight concept-based semantic
+  match (`backend/semantic_search.py`), not embedding-based search. It can miss or over-match unusual descriptions,
+  and surfaces candidates rather than merging tickets.
 - Latency shown is approximate, measured from the server's input-transcription event to the first model-audio byte; it is not end-to-end network latency or a sub-second guarantee. The dashboard's distribution covers only the latest 30 replies in the current session.
 - Session state is held in memory, so a dropped voice connection loses the pending proposal. Committed tickets and the
   audit trail survive.
@@ -410,7 +424,7 @@ When reporting ROI, show the assumptions and the baseline measurement next to ev
    idempotency and duplicate mechanisms.
 2. Add authentication, roles and per-site access control, plus a proper supervisor approval interface.
 3. Move to managed storage and persist workflow sessions so a dropped call can resume.
-4. Replace rule-based duplicate matching with semantic matching, keeping the confirm-before-merge policy.
+4. Replace the concept-based duplicate matching with embedding-based semantic matching, keeping the confirm-before-merge policy.
 5. Turn the completed manual voice tests into a repeatable evaluation on real shop-floor audio across languages and
    devices; report accuracy, clarification outcomes and end-to-end latency, and assess headset or push-to-talk capture.
 6. Add observability (structured logs, tracing, latency histograms) and an evaluation set that runs on every change.
@@ -431,7 +445,7 @@ backend/
   schemas.py         Request models
 database/
   init_db.py         Schema, synthetic seed data, reset
-tests/               105 pytest tests
+tests/               133 pytest tests
 gemini-api/
   main.py            FastAPI entry point, AIMS auth handoff and Gemini Live WebSocket
   gemini_live.py     Gemini Live session handler

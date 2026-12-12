@@ -18,6 +18,12 @@ import time
 import uuid
 
 from backend import policy
+from backend.agentic_services import (
+    DiagnosticTriageAgent,
+    ProposalComplianceAgent,
+    SafetyProtocolAgent,
+    SmartDispatchAgent,
+)
 from backend.cmms_adapter import CmmsAdapter
 from backend.knowledge_base import WarehouseKnowledgeBase
 
@@ -60,7 +66,7 @@ def classify_confirmation(transcript: str) -> str:
     return "YES" if aff else "UNCLEAR"
 
 
-def tool_declarations(include_undo: bool = True) -> list[dict]:
+def tool_declarations(include_undo: bool = True, include_agentic: bool = True) -> list[dict]:
     cat = {"type": "ARRAY", "items": {"type": "STRING", "enum": policy.CATEGORIES},
            "description": "Fault categories that apply, only from what the operator actually described."}
     tools = [
@@ -117,7 +123,7 @@ def tool_declarations(include_undo: bool = True) -> list[dict]:
             "name": "get_work_order_status",
             "description": "Read the current state of a work order from the CMMS.",
             "parameters": {"type": "OBJECT", "properties": {"work_order_id": {"type": "STRING"}},
-                           "required": ["work_order_id"]},
+                            "required": ["work_order_id"]},
         },
         {
             "name": "request_human_handoff",
@@ -128,6 +134,83 @@ def tool_declarations(include_undo: bool = True) -> list[dict]:
                 "urgency": {"type": "STRING", "enum": ["NORMAL", "URGENT"]}}, "required": ["reason"]},
         },
     ]
+
+    if include_agentic:
+        tools.extend([
+            {
+                "name": "diagnose_root_cause",
+                "description": "Perform multi-variable root-cause analysis on machine symptoms to identify failure modes, required technician skill, and estimated downtime.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "machine_id": {"type": "STRING"},
+                        "symptoms": {"type": "STRING", "description": "Fault symptoms described by the operator."},
+                        "categories": cat,
+                    },
+                    "required": ["machine_id", "symptoms"],
+                },
+            },
+            {
+                "name": "evaluate_safety_protocol",
+                "description": "Evaluate OSHA / LOTO safety containment rules, PPE requirements, and perimeter evacuation hazard level for a reported fault.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "symptoms": {"type": "STRING"},
+                        "categories": cat,
+                        "safety_concern": {"type": "BOOLEAN"},
+                    },
+                    "required": ["symptoms"],
+                },
+            },
+            {
+                "name": "lookup_spare_parts",
+                "description": "Query available replacement parts, on-hand inventory levels, and bin locations for a machine or fault category.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "machine_id": {"type": "STRING", "description": "Machine ID to find compatible parts for."},
+                        "query": {"type": "STRING", "description": "Part name, SKU, or category to search."},
+                    },
+                },
+            },
+            {
+                "name": "reserve_spare_parts",
+                "description": "Soft-reserve units of a replacement spare part SKU from inventory for the maintenance work order.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "sku": {"type": "STRING", "description": "Exact spare part SKU."},
+                        "quantity": {"type": "INTEGER", "description": "Quantity to reserve."},
+                        "work_order_ref": {"type": "STRING", "description": "Associated work order reference ID, if created."},
+                    },
+                    "required": ["sku"],
+                },
+            },
+            {
+                "name": "recommend_dispatch",
+                "description": "Determine technician specialty routing, required diagnostic tools, and SLA response time window for a machine ticket.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "machine_id": {"type": "STRING"},
+                        "required_skill": {"type": "STRING", "enum": ["MECHANICAL", "ELECTRICAL", "HYDRAULICS", "AUTOMATION", "UTILITIES"]},
+                    },
+                    "required": ["machine_id"],
+                },
+            },
+            {
+                "name": "verify_proposal_compliance",
+                "description": "Autonomous self-reflection tool: verifies draft proposal completeness, safety rules, and duplicate resolution before asking confirmation.",
+                "parameters": {
+                    "type": "OBJECT",
+                    "properties": {
+                        "proposal_id": {"type": "STRING"},
+                    },
+                    "required": ["proposal_id"],
+                },
+            },
+        ])
 
     if not include_undo:
         tools = [
@@ -154,6 +237,16 @@ class WorkflowSession:
         self._transcript_since_proposal = ""
         self._utterances_at_proposal = 0
         self.state = "LISTENING"
+
+        # Agentic AI sub-agents and registries
+        self.diagnostic_agent = DiagnosticTriageAgent()
+        self.safety_agent = SafetyProtocolAgent()
+        self.dispatch_agent = SmartDispatchAgent()
+        self.compliance_agent = ProposalComplianceAgent()
+        self.reservations: list[dict] = []
+        self.diagnoses: dict[str, dict] = {}
+        self.safety_evaluations: list[dict] = []
+        self.dispatch_recommendations: dict[str, dict] = {}
 
     # ------------------------------------------------ conversation hooks
     def note_user_text(self, text: str) -> None:
@@ -375,9 +468,52 @@ class WorkflowSession:
         self.state = "DUPLICATE_CHECKED" if mid in self.dup_checked else "LISTENING"
         return {"status": "REJECTED", "message": "Proposal discarded; nothing was written."}
 
-    def tool_mapping(self, include_undo: bool = True) -> dict:
+    # ---------------------------------------------------- Agentic AI tools
+    def diagnose_root_cause(self, machine_id: str = "", symptoms: str = "", categories=None, **_) -> dict:
+        mid = policy.normalize_machine_id(machine_id) if machine_id else ""
+        machine_info = self.verified.get(mid)
+        res = self.diagnostic_agent.diagnose(mid, symptoms, list(categories or []), machine_info)
+        self.diagnoses[mid] = res.get("diagnosis", {})
+        return res
+
+    def evaluate_safety_protocol(self, symptoms: str = "", categories=None, safety_concern: bool = False, **_) -> dict:
+        res = self.safety_agent.evaluate_hazard(symptoms, list(categories or []), bool(safety_concern))
+        self.safety_evaluations.append(res.get("safety_protocol", {}))
+        return res
+
+    def lookup_spare_parts(self, machine_id: str = "", query: str = "", **_) -> dict:
+        mid = policy.normalize_machine_id(machine_id) if machine_id else ""
+        return self.adapter.lookup_spare_parts(mid, query)
+
+    def reserve_spare_parts(self, sku: str = "", quantity: int = 1, work_order_ref: str = "", **_) -> dict:
+        qty = int(quantity) if isinstance(quantity, (int, str)) and str(quantity).isdigit() else 1
+        res = self.adapter.reserve_spare_part(sku, qty, work_order_ref, actor=self.actor)
+        if res.get("status") == "RESERVED":
+            self.reservations.append(res)
+        return res
+
+    def recommend_dispatch(self, machine_id: str = "", required_skill: str = "MECHANICAL", **_) -> dict:
+        mid = policy.normalize_machine_id(machine_id) if machine_id else ""
+        machine = self.verified.get(mid, {})
+        dept = machine.get("department", "General")
+        crit = machine.get("criticality", "NORMAL")
+        prio = self.proposal["prepared"]["priority"] if self.proposal else "NORMAL"
+        res = self.dispatch_agent.recommend_technician(dept, prio, required_skill, crit)
+        self.dispatch_recommendations[mid] = res.get("recommendation", {})
+        return res
+
+    def verify_proposal_compliance(self, proposal_id: str = "", **_) -> dict:
+        if not self.proposal or self.proposal.get("proposal_id") != proposal_id:
+            return {"status": "BLOCKED", "message": "No active proposal with this ID."}
+        prep = self.proposal.get("prepared", {})
+        mid = self._proposal_target(self.proposal)
+        dup_chk = self.dup_checked.get(mid)
+        return self.compliance_agent.verify_proposal_compliance(
+            prep.get("proposal", {}), self.verified.get(mid), dup_chk
+        )
+
+    def tool_mapping(self, include_undo: bool = True, include_agentic: bool = True) -> dict:
         mapping = {
-        # return {
             "lookup_machine": self.lookup_machine,
             "check_open_work_orders": self.check_open_work_orders,
             "propose_work_order": self.propose_work_order,
@@ -386,6 +522,16 @@ class WorkflowSession:
             "get_work_order_status": self.get_work_order_status,
             "request_human_handoff": self.request_human_handoff,
         }
+
+        if include_agentic:
+            mapping.update({
+                "diagnose_root_cause": self.diagnose_root_cause,
+                "evaluate_safety_protocol": self.evaluate_safety_protocol,
+                "lookup_spare_parts": self.lookup_spare_parts,
+                "reserve_spare_parts": self.reserve_spare_parts,
+                "recommend_dispatch": self.recommend_dispatch,
+                "verify_proposal_compliance": self.verify_proposal_compliance,
+            })
 
         if not include_undo:
             mapping.pop("undo_last_work_order", None)
@@ -408,6 +554,10 @@ class WorkflowSession:
             },
             "created": self.created,
             "handoffs": self.handoffs,
+            "reservations": self.reservations,
+            "diagnoses": self.diagnoses,
+            "safety_evaluations": self.safety_evaluations,
+            "dispatch_recommendations": self.dispatch_recommendations,
         }
 
 
@@ -630,15 +780,25 @@ class AimsWorkflowSession(WorkflowSession):
             self.dup_checked[key] = {
                 "status": result["status"],
                 "matches": [m["work_order_id"] for m in result.get("matches", [])],
+                "past_resolutions": result.get("past_resolutions", []),
             }
             self._duplicate_utterances_at_check[key] = self.user_utterances
             self._duplicate_replies[key] = ""
             self.state = "DUPLICATE_CHECKED"
+            past_res = result.get("past_resolutions", [])
             if result["status"] == "MATCHES_FOUND":
                 result["instruction"] = (
                     "Describe each matching incident's ID, status, description, and any resolution note. "
                     "Ask whether that existing incident/resolution is sufficient or whether the operator "
                     "requires a new report. Do not prepare a new incident until they explicitly request one."
+                )
+            elif past_res:
+                top_fix = past_res[0].get("resolution_note")
+                top_date = str(past_res[0].get("resolved_at") or "")[:10]
+                result["instruction"] = (
+                    f"A previous similar incident on this target was resolved (Date: {top_date}) with fix: \"{top_fix}\". "
+                    f"Inform the operator of this previous solution and ask if it resolves the issue. If they are satisfied, "
+                    f"do not create a new incident. If they say no or request a new report, proceed with propose_incident."
                 )
         return result
 
@@ -917,3 +1077,123 @@ class AimsReturnWorkflowSession(WorkflowSession):
         if snapshot["proposal"]:
             snapshot["proposal"]["readback_delivered"] = self.proposal.get("readback_delivered", False)
         return snapshot
+
+
+def aims_cycle_count_tool_declarations() -> list[dict]:
+    return [
+        {
+            "name": "lookup_count_sku",
+            "description": "Verify the exact SKU being counted against AIMS. It never returns the system stock level, so the count stays blind.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {"sku": {"type": "STRING"}},
+                "required": ["sku"],
+            },
+        },
+        {
+            "name": "propose_cycle_count",
+            "description": "Prepare a physical cycle count for read-back only; it is not saved until the operator clearly confirms.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "sku": {"type": "STRING"},
+                    "physical_count": {"type": "INTEGER"},
+                    "notes": {"type": "STRING"},
+                    "language": {"type": "STRING", "enum": ["English", "Hindi", "Bengali"]},
+                },
+                "required": ["sku", "physical_count"],
+            },
+        },
+        {
+            "name": "confirm_and_create_cycle_count",
+            "description": "Submit the prepared AIMS cycle count only after a NEW operator utterance clearly confirms the read-back.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "proposal_id": {"type": "STRING"},
+                    "operator_confirmation_quote": {"type": "STRING"},
+                },
+                "required": ["proposal_id"],
+            },
+        },
+    ]
+
+
+class AimsCycleCountWorkflowSession(AimsReturnWorkflowSession):
+    """Voice cycle count: same read-back and explicit-confirmation guard as returns.
+
+    The count is blind: the agent never receives or reads the system stock level.
+    """
+
+    def lookup_count_sku(self, sku: str = "", **_) -> dict:
+        return self.lookup_return_sku(sku)
+
+    def propose_cycle_count(self, sku: str = "", physical_count: int = -1, notes: str = "",
+                            language: str | None = None, **_) -> dict:
+        code = str(sku or "").strip().upper()
+        item = self.verified_items.get(code)
+        if not item:
+            return {"status": "BLOCKED", "message": "Verify this SKU with lookup_count_sku first."}
+        if isinstance(physical_count, bool) or not isinstance(physical_count, int) or physical_count < 0:
+            return {"status": "VALIDATION_ERROR", "message": "Physical count must be a non-negative whole number."}
+        prepare = getattr(self.adapter, "prepare_cycle_count", None)
+        if prepare is None:
+            return {"status": "ERROR", "message": "AIMS cycle counts are unavailable."}
+        result = prepare(item["sku"], physical_count, notes)
+        if result.get("status") != "PREPARED":
+            return result
+        if self.language not in ("English", "Hindi", "Bengali"):
+            self.language = language if language in ("English", "Hindi", "Bengali") else "English"
+        if self.proposal and not self.proposal.get("confirmed"):
+            self.adapter.record_event("PROPOSAL_SUPERSEDED", actor="agent", request_id=self.session_id)
+        proposal = result["proposal"]
+        readback = (
+            f"Physical count of {proposal['physical_count']} for {proposal['sku']} "
+            f"({proposal['item_name']})."
+        )
+        if proposal["notes"]:
+            readback += f" Notes: {proposal['notes']}."
+        self.proposal = {
+            "proposal_id": uuid.uuid4().hex[:8],
+            "prepared": result,
+            "readback": readback,
+            "confirmed": False,
+            "readback_delivered": False,
+            "created_at": time.time(),
+        }
+        self._transcript_since_proposal = ""
+        self._utterances_at_proposal = self.user_utterances
+        self.state = "AWAITING_CONFIRMATION"
+        return {
+            "status": "PROPOSED",
+            "proposal_id": self.proposal["proposal_id"],
+            "readback_text": readback,
+            "instruction": "Read the SKU and the counted quantity back in the selected language. Then wait for a clear, explicit yes before submitting. Never mention the system stock level.",
+        }
+
+    def _create(self, proposal: dict) -> dict:
+        prepared = proposal["prepared"]
+        key = f"{self.session_id}-{prepared['payload_hash'][:16]}"
+        create = getattr(self.adapter, "create_cycle_count", None)
+        if create is None:
+            return {"status": "ERROR", "message": "AIMS cycle count submission is unavailable."}
+        result = create(prepared["proposal"], key, prepared["confirmation_token"])
+        if result.get("status") in ("CREATED", "ALREADY_PROCESSED"):
+            count_id = result["cycle_count_id"]
+            if not any(row.get("cycle_count_id") == count_id for row in self.created):
+                self.created.append({"cycle_count_id": count_id})
+            self.state = "CREATED"
+            result["instruction"] = f"Tell the operator cycle count {count_id} was submitted for manager review."
+        else:
+            proposal["confirmed"] = False
+            result["instruction"] = "Tell the operator the cycle count was not confirmed as saved. Do not claim success."
+        return result
+
+    def tool_mapping(self, include_undo: bool = False) -> dict:
+        return {
+            "lookup_count_sku": self.lookup_count_sku,
+            "propose_cycle_count": self.propose_cycle_count,
+            "confirm_and_create_cycle_count": self.confirm_and_create_work_order,
+        }
+
+

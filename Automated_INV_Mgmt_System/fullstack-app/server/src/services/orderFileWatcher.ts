@@ -56,7 +56,12 @@ async function quarantineFile(filePath: string, file: string, error: unknown) {
 // callers catch the error and quarantine the file. No random fallback orderRef is
 // generated; a missing ORDERREF is a malformed payload, not a default.
 function parseOrderFile(filePath: string, file: string) {
-  const content = fs.readFileSync(filePath, 'utf-8');
+  return parseOrderContent(fs.readFileSync(filePath, 'utf-8'), file);
+}
+
+// Pure validator/parser shared with the admin AI quarantine fixer, so a proposed
+// correction is checked by exactly the same rules as a real incoming file.
+export function parseOrderContent(content: string, file: string) {
   let orderData;
 
   if (file.endsWith('.json')) {
