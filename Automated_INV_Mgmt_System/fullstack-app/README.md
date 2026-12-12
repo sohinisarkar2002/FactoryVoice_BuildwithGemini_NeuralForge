@@ -217,13 +217,17 @@ cd ../client && npm run dev
 
 Open `http://localhost:5173`.
 
-### Demo credentials (after seed)
+### Demo credentials
 
-| Role | Email | Password |
-|---|---|---|
-| Admin | `admin@aims.com` | `SecurePass123!` |
-| Manager | `manager@aims.com` | `SecurePass123!` |
-| Viewer | `viewer@aims.com` | `SecurePass123!` |
+`npm run seed` creates three local demo accounts, one per role:
+
+| Role | Email |
+|---|---|
+| Admin | `admin@aims.com` |
+| Manager | `manager@aims.com` |
+| Viewer | `viewer@aims.com` |
+
+The seed passwords are defined in `server/src/scripts/seed.ts`; change them before any non-demo deployment. Credentials for the deployed hackathon demo are provided in the Build with Google Gemini submission notes.
 
 > The first account registered on an empty database must be `ADMIN` and is approved automatically. Every subsequent self-registration must select a role and remains **PENDING** until an existing Admin approves or rejects it in the **User Approvals** tab. All Admins receive an in-app notification for new requests.
 
