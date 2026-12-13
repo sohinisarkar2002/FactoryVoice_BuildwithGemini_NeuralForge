@@ -177,6 +177,16 @@ export interface CycleCountAdvice {
   notice: string;
 }
 
+/** True when stock changed after the count was submitted, so its variance is computed against an outdated snapshot. */
+export function isStaleCountSnapshot(cc: { status: string; systemCount: number }, currentStock: number): boolean {
+  return cc.status === 'SUBMITTED' && currentStock !== cc.systemCount;
+}
+
+/** Guard: never approve a variance that was computed against a stale system snapshot. */
+export function guardStaleRecommendation(recommendation: CountAction, stale: boolean): CountAction {
+  return stale && recommendation === 'APPROVE' ? 'RECOUNT' : recommendation;
+}
+
 export async function explainCycleCount(id: string): Promise<CycleCountAdvice | null> {
   const cc = await AppDataSource.getRepository(CycleCount).findOne({
     where: { id },
@@ -204,7 +214,7 @@ export async function explainCycleCount(id: string): Promise<CycleCountAdvice | 
   ]);
 
   const signals: string[] = [];
-  const staleSnapshot = cc.status === 'SUBMITTED' && cc.item.stockLevel !== cc.systemCount;
+  const staleSnapshot = isStaleCountSnapshot(cc, cc.item.stockLevel);
   const pct = Math.abs(cc.variance) / Math.max(cc.systemCount, 1);
   if (staleSnapshot) {
     signals.push(`System stock changed from ${cc.systemCount} to ${cc.item.stockLevel} since the count was submitted; approving would apply the old variance to the new level.`);
@@ -251,8 +261,7 @@ export async function explainCycleCount(id: string): Promise<CycleCountAdvice | 
   if (!ai.ok) return rules;
 
   let modelRecommendation = pickEnum(ai.value.recommendation, COUNT_ACTIONS, rules.recommendation);
-  // Guard: never approve a variance that was computed against a stale system snapshot.
-  if (staleSnapshot && modelRecommendation === 'APPROVE') modelRecommendation = 'RECOUNT';
+  modelRecommendation = guardStaleRecommendation(modelRecommendation, staleSnapshot);
   return {
     source: 'gemini',
     recommendation: modelRecommendation,

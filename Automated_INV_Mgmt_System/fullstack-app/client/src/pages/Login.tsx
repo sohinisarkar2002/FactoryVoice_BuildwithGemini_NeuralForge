@@ -60,7 +60,7 @@ export default function Login() {
       </label>
       <div className="flex justify-end"><Link className="text-sm text-cyan-300 hover:text-cyan-200" to="/forgot-password">Forgot password?</Link></div>
       <button type="submit" disabled={loading} className="auth-button">{loading ? 'Signing in...' : 'Sign in'}</button>
-      <p className="text-center text-sm text-slate-400">Need the first workspace account? <Link className="font-medium text-cyan-300 hover:text-cyan-200" to="/register">Create Admin account</Link></p>
+      <p className="text-center text-sm text-slate-400">Need the first workspace account? <Link className="font-medium text-cyan-300 hover:text-cyan-200" to="/register">Create a new account</Link></p>
     </form>
   </AuthShell>;
 }

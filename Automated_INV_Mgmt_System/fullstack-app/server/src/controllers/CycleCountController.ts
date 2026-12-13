@@ -12,6 +12,7 @@ import { recordAudit } from '../services/auditLog';
 import { publishRealtime } from '../services/realtime';
 import { invalidateItemCache } from '../services/redisCache';
 import { createNotification } from '../services/notificationService';
+import { redactPendingCountForViewer } from '../services/cycleCountPrivacy';
 
 const ccRepo = AppDataSource.getRepository(CycleCount);
 
@@ -26,7 +27,7 @@ export class CycleCountController {
       order: { createdAt: 'DESC' }
     });
     return res.json(counts.map(c => ({
-      ...c,
+      ...redactPendingCountForViewer(c, role),
       submittedBy: { id: c.submittedBy.id, name: c.submittedBy.name },
       reviewedBy: c.reviewedBy ? { id: c.reviewedBy.id, name: c.reviewedBy.name } : null
     })));
@@ -60,7 +61,7 @@ export class CycleCountController {
     }
 
     const present = (count: CycleCount, duplicate?: boolean) => ({
-      ...count,
+      ...redactPendingCountForViewer(count, req.user!.role),
       sourceRequestId: undefined,
       ...(duplicate === undefined ? {} : { duplicate }),
       submittedBy: { id: count.submittedBy.id, name: count.submittedBy.name },
@@ -121,8 +122,9 @@ export class CycleCountController {
       `Cycle count submitted for ${item.name} (${item.sku}) by ${viewer.name}: physical ${physicalCount}, system ${item.stockLevel}, variance ${variance >= 0 ? '+' : ''}${variance}.`,
       { role: 'MANAGER' }
     );
-    publishRealtime('cycle-count-submitted', { ccId: cc.id, itemId: item.id, variance });
-    return res.status(201).json({ ...cc, sourceRequestId: undefined, duplicate: false, submittedBy: { id: viewer.id, name: viewer.name }, reviewedBy: null });
+    // Broadcast reaches every connected role, so it must not carry the variance (blind count).
+    publishRealtime('cycle-count-submitted', { ccId: cc.id, itemId: item.id });
+    return res.status(201).json({ ...redactPendingCountForViewer(cc, req.user!.role), sourceRequestId: undefined, duplicate: false, submittedBy: { id: viewer.id, name: viewer.name }, reviewedBy: null });
   }
 
   /**

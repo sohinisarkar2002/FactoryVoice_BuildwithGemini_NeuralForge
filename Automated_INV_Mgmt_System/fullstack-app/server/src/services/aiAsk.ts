@@ -54,6 +54,9 @@ const declarations: GeminiFunctionDeclaration[] = [
   }
 ];
 
+/** Names of every tool the model may call. All are read-only; exported so tests can assert that. */
+export const askToolNames = declarations.map(declaration => declaration.name);
+
 const clampInt = (value: unknown, fallback: number, min: number, max: number) => {
   const n = typeof value === 'number' ? Math.floor(value) : Number.NaN;
   return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
@@ -147,7 +150,7 @@ export async function runTool(name: string, args: Record<string, unknown> = {}):
 }
 
 // Used only when Gemini is unavailable: route the question to a tool by keyword.
-function fallbackTool(question: string): { name: string; args: Record<string, unknown> } {
+export function fallbackTool(question: string): { name: string; args: Record<string, unknown> } {
   const q = question.toLowerCase();
   const days = Number((q.match(/(\d+)\s*(day|week)/) ?? [])[1] ?? 14) * (/week/.test(q) ? 7 : 1);
   if (/incident|machine|fault|report/.test(q)) return { name: 'get_incident_summary', args: { days: 30 } };
