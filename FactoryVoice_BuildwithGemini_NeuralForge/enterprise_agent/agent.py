@@ -4,7 +4,8 @@
 Configuration comes from environment variables so no credential is stored in the repository:
 
     AIMS_BASE_URL            e.g. https://<aims-api>.run.app
-    AIMS_AGENT_TOKEN         JWT of a dedicated AIMS Manager account
+    AIMS_AGENT_EMAIL         e-mail of a dedicated AIMS account
+    AIMS_AGENT_PASSWORD      its password, injected from Secret Manager (never a plain env var)
     ENTERPRISE_AGENT_MODEL   Gemini model id (default gemini-3.5-flash, verified on the global endpoint for this project)
 """
 

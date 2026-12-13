@@ -112,8 +112,59 @@ def test_aims_refusal_is_reported_without_leaking_upstream_detail_or_the_token(s
 
 def test_missing_configuration_fails_closed(monkeypatch):
     monkeypatch.delenv("AIMS_BASE_URL", raising=False)
-    monkeypatch.delenv("AIMS_AGENT_TOKEN", raising=False)
+    monkeypatch.delenv("AIMS_AGENT_EMAIL", raising=False)
+    monkeypatch.delenv("AIMS_AGENT_PASSWORD", raising=False)
     with pytest.raises(ValueError):
         AimsReadClient()
     with pytest.raises(ValueError):
         AimsReadClient(base_url="http://aims.test")
+
+def _login_client(login_status=200, expire_first_token=False):
+    calls = {"login": 0, "get": []}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/auth/login":
+            calls["login"] += 1
+            assert request.method == "POST"
+            if login_status != 200:
+                return httpx.Response(login_status, json={"message": "Invalid credentials"})
+            return httpx.Response(200, json={"token": f"jwt-{calls['login']}"})
+        calls["get"].append(request.headers.get("authorization"))
+        if expire_first_token and request.headers.get("authorization") == "Bearer jwt-1":
+            return httpx.Response(403, json={"message": "expired"})
+        return httpx.Response(200, json=DATA[request.url.path])
+
+    http = httpx.Client(base_url="http://aims.test", transport=httpx.MockTransport(handle))
+    client = AimsReadClient(base_url="http://aims.test", email="agent@x", password="pw-secret", client=http)
+    return calls, client
+
+
+def test_agent_signs_in_with_its_own_account_and_keeps_the_token_in_memory_only():
+    calls, client = _login_client()
+    build_tools(client)["get_incident_summary"]()
+    build_tools(client)["get_low_stock_alerts"]()
+    assert calls["login"] == 1, "token is reused, not requested per call"
+    assert set(calls["get"]) == {"Bearer jwt-1"}
+
+
+def test_expired_token_triggers_exactly_one_new_sign_in():
+    calls, client = _login_client(expire_first_token=True)
+    result = build_tools(client)["get_incident_summary"]()
+    assert result.get("status") != "ERROR"
+    assert calls["login"] == 2 and calls["get"] == ["Bearer jwt-1", "Bearer jwt-2"]
+
+
+def test_failed_sign_in_is_reported_without_the_password():
+    _, client = _login_client(login_status=401)
+    for tool in build_tools(client).values():
+        result = tool()
+        assert result["status"] == "ERROR" and "pw-secret" not in str(result) and "agent@x" not in str(result)
+
+
+def test_password_alone_or_email_alone_fails_closed(monkeypatch):
+    for name in ("AIMS_AGENT_EMAIL", "AIMS_AGENT_PASSWORD"):
+        monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ValueError):
+        AimsReadClient(base_url="http://aims.test", email="agent@x")
+    with pytest.raises(ValueError):
+        AimsReadClient(base_url="http://aims.test", password="pw")

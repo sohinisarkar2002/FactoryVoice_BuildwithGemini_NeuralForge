@@ -1,7 +1,7 @@
 """Read-only AIMS tools for the FactoryVoice Enterprise agent.
 
 Safety model (enforced here, not by the prompt):
-  * The only HTTP verb this module can send is GET (``AimsReadClient.get``).
+  * The only HTTP verb the tools can use is GET (``AimsReadClient.get``); the client itself also does one fixed sign-in POST.
   * Only the paths in ``ALLOWED_PATHS`` can be requested.
   * Results are summarised and bounded; reporter names, free-text messages and
     credentials are never returned.
@@ -35,23 +35,47 @@ class ReadOnlyViolation(Exception):
 
 
 class AimsReadClient:
+    """GET-only client for the allowlisted AIMS paths.
+
+    Credentials: pass ``token`` (tests) or set ``AIMS_AGENT_EMAIL`` + ``AIMS_AGENT_PASSWORD``. With a password the client
+    signs in itself, keeps the short-lived JWT in memory only, and signs in again once if AIMS answers 401/403. No token
+    is ever configured, stored or logged. ``AIMS_AGENT_PASSWORD`` should be injected from Secret Manager, not a plain env var.
+    The only non-GET request this class can send is that fixed sign-in POST to ``LOGIN_PATH``.
+    """
+
+    LOGIN_PATH = "/api/auth/login"
+
     def __init__(self, base_url: str | None = None, token: str | None = None,
-                 client: httpx.Client | None = None, timeout: float = 12.0):
+                 client: httpx.Client | None = None, timeout: float = 12.0,
+                 email: str | None = None, password: str | None = None):
         self.base_url = (base_url or os.getenv("AIMS_BASE_URL", "")).rstrip("/")
-        self._token = token or os.getenv("AIMS_AGENT_TOKEN", "")
+        self._token = token or ""
+        self._email = email or os.getenv("AIMS_AGENT_EMAIL", "")
+        self._password = password or os.getenv("AIMS_AGENT_PASSWORD", "")
         if not self.base_url:
             raise ValueError("AIMS_BASE_URL is required.")
-        if not self._token:
-            raise ValueError("AIMS_AGENT_TOKEN (an AIMS Manager JWT) is required.")
+        if not self._token and not (self._email and self._password):
+            raise ValueError("Set AIMS_AGENT_EMAIL and AIMS_AGENT_PASSWORD (a dedicated AIMS account).")
         self._client = client or httpx.Client(base_url=self.base_url, timeout=timeout, follow_redirects=False)
+
+    def _sign_in(self) -> None:
+        if not (self._email and self._password):
+            return
+        response = self._client.post(self.LOGIN_PATH, json={"email": self._email, "password": self._password})
+        response.raise_for_status()
+        self._token = response.json()["token"]
 
     def get(self, path: str) -> Any:
         if path not in ALLOWED_PATHS:
             raise ReadOnlyViolation(f"Path not allowed for the read-only agent: {path}")
+        if not self._token:
+            self._sign_in()
         response = self._client.get(path, headers={"Authorization": f"Bearer {self._token}"})
+        if response.status_code in (401, 403) and self._email and self._password:
+            self._sign_in()
+            response = self._client.get(path, headers={"Authorization": f"Bearer {self._token}"})
         response.raise_for_status()
         return response.json()
-
 
 def _clamp(value: Any, default: int, low: int, high: int) -> int:
     try:
