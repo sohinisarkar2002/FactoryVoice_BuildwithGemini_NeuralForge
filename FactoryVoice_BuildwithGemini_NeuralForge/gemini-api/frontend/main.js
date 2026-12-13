@@ -485,9 +485,9 @@ function recordLatency({ ms, tools_ms }) {
   const cls = ms < 1000 ? "good" : ms < 2500 ? "warn" : "bad";
   latencyBadge.className = `badge ${cls}`;
   latencyBadge.innerHTML =
-    `latency: ${ms} ms` + (tools_ms ? ` <small>(tools ${tools_ms} ms)</small>` : "") +
+    `est. latency: ${ms} ms` + (tools_ms ? ` <small>(tools ${tools_ms} ms; rest is model + network)</small>` : "") +
     ` <small>p50 ${median} ms, p95 ${p95} ms, &lt;1s ${underOneSecond}%, n=${latencies.length} (last 30 replies)</small>`;
-  addTimeline("latency", `Response latency ${ms} ms${tools_ms ? ` (of which backend tools ${tools_ms} ms)` : ""}`);
+  addTimeline("latency", `Estimated reply latency ${ms} ms${tools_ms ? ` (of which backend tools ${tools_ms} ms; the remainder is model and network)` : ""}`);
 }
 
 // ------------------------------------------------------------------ timeline
@@ -1010,7 +1010,7 @@ function resetUI() {
   $("machineBox").textContent = "No incident target verified yet.";
   latencies = [];
   latencyBadge.className = "badge";
-  latencyBadge.textContent = "latency: –";
+  latencyBadge.textContent = "est. latency: –";
 }
 
 function showSessionEnd() {

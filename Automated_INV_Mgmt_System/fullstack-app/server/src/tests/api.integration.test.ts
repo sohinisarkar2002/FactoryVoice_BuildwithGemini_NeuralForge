@@ -20,21 +20,20 @@ const databaseTests = (() => {
   if (!testUrl) return false;
 
   try {
+    // These tests delete rows, so the connection the app ACTUALLY uses must be the test database.
+    // dotenv may load a production DATABASE_URL from .env, so check the data source, not just the variable.
+    const effectiveUrl = (AppDataSource.options as { url?: string }).url;
+    if (!effectiveUrl) return false;
     const testDatabase = new URL(testUrl);
-    if (process.env.DATABASE_URL) {
-      const applicationDatabase = new URL(process.env.DATABASE_URL);
-      if (testDatabase.host === applicationDatabase.host && testDatabase.pathname === applicationDatabase.pathname) {
-        return false;
-      }
-    }
+    const effectiveDatabase = new URL(effectiveUrl);
+    if (effectiveDatabase.host !== testDatabase.host || effectiveDatabase.pathname !== testDatabase.pathname) return false;
 
-    const databaseName = testDatabase.pathname.replace(/^\/+/, '');
+    const databaseName = effectiveDatabase.pathname.replace(/^\/+/, '');
     return /(^|[-_])(test|testing|spec|ci)([-_]|$)/i.test(databaseName);
   } catch {
     return false;
   }
 })();
-
 if (process.env.TEST_DATABASE_URL && !databaseTests) {
   console.warn('Skipping database integration tests: TEST_DATABASE_URL must target a distinct database with a test-specific name.');
 }

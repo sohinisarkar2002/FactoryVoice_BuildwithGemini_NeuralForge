@@ -30,12 +30,23 @@ from backend.knowledge_base import WarehouseKnowledgeBase
 # Lexicons for the deterministic confirmation guard. Matching is substring-based on a lower-cased
 # transcript, covering English / Hindi / Bengali in both native script and Roman transliteration.
 AFFIRMATIVE = [
-    "yes", "yeah", "yep", "yup", "confirm", "correct", "right", "okay", "ok ", "go ahead", "proceed", "sure",
+    "yes", "yeah", "yep", "yup", "confirm", "correct", "that is right", "that's right", "thats right", "go ahead",
+    "proceed",
     "haan", "han ", "haa", "ji ", "theek", "thik", "sahi", "kar do", "kardo", "kar dijiye", "kar dena",
     "hyan", "hya ", "ha ", "thik ache", "thik achhe", "koro", "kore dao", "korey dao", "kore dau",
     "हाँ", "हां", "हा ", "जी", "ठीक", "सही", "कर दो", "कर दीजिए", "कर दें", "कन्फर्म", "कन्फ़र्म",
     "হ্যাঁ", "হ্যা", "হাঁ", "হা ", "ঠিক", "করো", "করুন", "কর ", "কনফার্ম", "ঠিক আছে",
 ]
+# Words that often appear inside unrelated sentences ("the order is right here", "ok so the belt stopped").
+# They only count as a "yes" when the whole reply is very short.
+WEAK_AFFIRMATIVE = ["ok", "okay", "right", "sure", "accha", "achha"]
+WEAK_MAX_WORDS = 3
+# A "yes" that carries one of these is a hesitation or an edit request, not a confirmation: ask again.
+HEDGES = [
+    "but", "maybe", "perhaps", "not sure", "i think", "instead", "change", "lekin", "magar", "kintu", "tobe",
+    "शायद", "लेकिन", "मगर", "বদলে", "কিন্তু", "হয়তো",
+]
+
 NEGATIVE = [
     "no", "nope", "don't", "do not", "dont", "wrong", "incorrect", "cancel", "stop", "wait", "not yet", "hold on",
     "nahi", "nahin", "mat ", "ruko", "ruk ", "galat", "na na", "nai ", "thamo", "thamun", "bhul", "vul", "na,",
@@ -63,6 +74,10 @@ def classify_confirmation(transcript: str) -> str:
     neg, aff = _has_word(t, NEGATIVE), _has_word(t, AFFIRMATIVE)
     if neg:
         return "NO"  # any hint of refusal/hesitation wins: fail safe
+    if not aff and len(t.split()) <= WEAK_MAX_WORDS:
+        aff = _has_word(t, WEAK_AFFIRMATIVE)
+    if aff and _has_word(t, HEDGES):
+        return "UNCLEAR"
     return "YES" if aff else "UNCLEAR"
 
 
@@ -461,7 +476,8 @@ class WorkflowSession:
     def ui_reject(self) -> dict:
         if not self.proposal:
             return {"status": "BLOCKED", "message": "Nothing to reject."}
-        mid = self.proposal["prepared"]["proposal"]["machine_id"]
+        # Return and cycle-count proposals have no machine_id.
+        mid = self.proposal["prepared"]["proposal"].get("machine_id")
         self.adapter.record_event("CONFIRMATION_DECLINED", actor="operator", request_id=self.session_id,
                                   machine_id=mid, details={"via": "ui_button"})
         self.proposal = None
@@ -548,8 +564,10 @@ class WorkflowSession:
             "duplicate_checks": self.dup_checked,
             "proposal": None if not p else {
                 "proposal_id": p["proposal_id"], "readback": p["readback"], "confirmed": p["confirmed"],
-                "priority": p["prepared"]["priority"], "approval_required": p["prepared"]["approval_required"],
-                "approval_reason": p["prepared"]["approval_reason"],
+                # Return and cycle-count proposals have no priority/approval fields.
+                "priority": p["prepared"].get("priority", "NORMAL"),
+                "approval_required": p["prepared"].get("approval_required", False),
+                "approval_reason": p["prepared"].get("approval_reason"),
                 "fields": p["prepared"]["proposal"],
             },
             "created": self.created,

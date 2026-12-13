@@ -1,4 +1,4 @@
-﻿# FactoryVoice
+# FactoryVoice
 
 **Voice-first warehouse incident reporting and defective-item returns inside AIMS.** An operator can report a MACHINE,
 SKU, warehouse LOCATION, or OTHER issue, or request a return for any verified SKU, in English, Hindi, or Bengali.
@@ -95,7 +95,7 @@ In AIMS mode, AIMS's existing incident and return APIs and PostgreSQL database a
 ### Readiness snapshot
 
 - **Core prototype:** The voice-to-confirmed-action workflow, mock CMMS, authenticated AIMS adapter, exception paths, and human approval/handoff flows are implemented.
-- **Automated validation:** The latest full suite completed with 170 passing tests. This validates workflow and adapter behavior, not live model accuracy.
+- **Automated validation:** The latest full suite (13 Dec 2026, commit `283bca7` plus uncommitted changes) completed with 254 passing tests: 170 pre-existing plus 84 in `tests/test_evidence.py` and `tests/test_enterprise_agent.py`. See `../DEMO_EVIDENCE.md`. This validates workflow and adapter behavior, not live model accuracy.
 - **Voice flows:** Three confirm-before-write flows share one gateway: incident reports, defective-item returns, and blind cycle counts (`?flow=incident|return|count`). The count flow never reads the system stock aloud.
 - **Manual voice validation:** The team reports testing multilingual/code-switched input, unclear/noisy input, and spoken corrections or interruptions. A repeatable test log and quantitative results are not included in this repository.
 - **AIMS dashboard:** Proposal classification/summary and read-only incident-history analytics are visible in the signed-in AIMS incident workflow. A live AIMS browser session was not validated as part of this test run.
@@ -348,7 +348,7 @@ lookups of IDs that do not exist.
 python -m pytest -q
 ```
 
-170 automated tests, with no network or Gemini credentials needed. Latest verified run: **170 passed**. If `pytest` cannot import the package, run `python -m pytest FactoryVoice_BuildwithGemini_NeuralForge/tests -q` from the repository root.
+254 automated tests, with no network or Gemini credentials needed. Latest verified run (13 Dec 2026): **254 passed**. If `pytest` cannot import the package, run `python -m pytest FactoryVoice_BuildwithGemini_NeuralForge/tests -q` from the repository root.
 
 | Area | What is verified |
 |---|---|
@@ -396,11 +396,23 @@ needed to measure them:
 | Automation rate | Share of reports completed without a human handoff |
 | Duplicates blocked, unknown IDs refused | `/metrics` counters |
 | Time per report, voice versus manual | Time 10 or more real reports each way |
-| Response latency | Dashboard badge: approximate input-transcription-event-to-first-audio latency, with rolling p50/p95 and under-one-second share for the last 30 replies |
+| Response latency | Dashboard badge, labelled **"est. latency"**: server-side time from the latest input-transcription event to the first model audio byte, with the backend tool time shown separately (the remainder is model plus network). Rolling p50/p95 and under-one-second share for the last 30 replies. It is not end-to-end workflow time, and AIMS submission time is not timestamped separately |
 | Cost per transaction | Vertex AI audio and token cost per session from billing, divided by tickets created |
 | Language and noise robustness | Scripted Bengali, Hindi, English and mixed runs, clean versus noisy, scoring ID capture and wrong guesses |
 
 When reporting ROI, show the assumptions and the baseline measurement next to every number.
+
+`benchmarks/roi.py` turns those measurements into time saved and cost per task. It has no default values: fill
+`benchmarks/timing_log.csv` (columns `task,method,seconds,completed,errors`; `method` is `manual` or `voice`) with at least
+10 timed reports per method, then run:
+
+```
+python -m benchmarks.roi --log benchmarks/timing_log.csv --cloud-cost-per-session <from billing> \
+    --hourly-cost <your figure> --reports-per-day <your figure> --working-days <your figure>
+```
+
+The script refuses to run if any input or either method's rows are missing, and it flags samples under 10. The log is
+currently empty, so **no ROI figure exists yet**.
 
 ## Benchmark
 
@@ -412,7 +424,7 @@ FACTORYVOICE_LATENCY_LOG=lat.jsonl python gemini-api/main.py   # then: python -m
 
 It writes `benchmarks/results/report.json` and `report.md` and exits non-zero on any **false accept** (a NO or unclear reply
 read as YES) or if backend p95 exceeds 50 ms. What it covers: the production confirmation guard over a fixed
-English/Hindi/Bengali corpus split into clean, noisy and ambiguous replies; backend tool latency against a stub AIMS; WER and live
+English/Hindi/Bengali/Hinglish/Banglish corpus (56 replies) split into clean, noisy and ambiguous replies; backend tool latency against a stub AIMS; WER and live
 voice latency from files you supply. What it does not cover: live speech recognition accuracy needs real recorded audio, so
 `transcripts.sample.jsonl` is only an illustrative format example, not a measured result.
 
@@ -461,7 +473,7 @@ backend/
   schemas.py         Request models
 database/
   init_db.py         Schema, synthetic seed data, reset
-tests/               170 pytest tests
+tests/               254 pytest tests
 benchmarks/          repeatable accuracy / noise / latency benchmark (python -m benchmarks.run)
 gemini-api/
   main.py            FastAPI entry point, AIMS auth handoff and Gemini Live WebSocket

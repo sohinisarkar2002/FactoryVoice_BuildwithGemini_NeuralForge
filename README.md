@@ -2,15 +2,59 @@
 
 **Build with Gemini · Team NeuralForge**
 
-FactoryVoice is a multilingual, voice-enabled incident reporting and defective-item returns assistant integrated into the **Floor Operator Portal** of AIMS (Automated Inventory Management System).
+FactoryVoice is a multilingual, AI-powered workflow assistant integrated into AIMS (Automated Inventory Management System). It connects warehouse operators, managers and administrators through conversational AI and role-aware operational workflows.
 
-Designed for warehouse and shop-floor operators, FactoryVoice makes operational reporting more accessible by allowing users to describe issues naturally in **English, Hindi, or Bengali**. Operators can use the voice assistant or continue using the existing manual workflows.
+For frontline operators, FactoryVoice enables voice-driven incident reporting, defective-item return requests and blind cycle counts in English, Hindi and Bengali. For managers and administrators, it provides AI-assisted incident triage, cycle-count and return reviews, shift handovers, purchase-order drafting, EDI exception handling and read-only operational intelligence.
 
-Powered by **Google Gemini Live**, FactoryVoice converts conversations into structured operational requests. It validates the details, checks for potential duplicates, reads back the proposed action, and submits the request to AIMS only after explicit operator confirmation.
+Powered by Google Gemini Live and Gemini models on Vertex AI, FactoryVoice turns natural-language interactions into structured operational workflows. The AI interprets requests and provides recommendations; deterministic application logic and authenticated AIMS APIs enforce validation, authorization, calculations and execution controls.
 
-The objective is to connect conversational AI with existing enterprise workflows while maintaining validation, accountability, and human oversight.
+Every consequential action remains subject to the relevant human approval workflow. AIMS remains the system of record, preserving operational accountability and existing manual workflows.
 
-> **Important:** FactoryVoice is a hackathon prototype for operational reporting. It is not a safety system and does not monitor or control industrial machinery.
+> **Important:** FactoryVoice is a hackathon prototype for operational reporting and workflow assistance. It is not an industrial safety system and does not monitor or control machinery.
+
+> **Evidence:** measured results, what was *not* measured, and defects found are in [`DEMO_EVIDENCE.md`](DEMO_EVIDENCE.md). Safety and failure scenarios are in [`SAFETY_AND_FAILURE_TESTS.md`](SAFETY_AND_FAILURE_TESTS.md); the Gemini and Google component status and the architecture are in [`ARCHITECTURE_AND_GEMINI_INTEGRATION.md`](ARCHITECTURE_AND_GEMINI_INTEGRATION.md).
+
+### What Gemini does, and what ordinary code controls
+
+| Responsibility | Implementation |
+|---|---|
+| Real-time voice conversation, interpretation of spoken requests, clarifying questions | Gemini Live (`gemini-live-2.5-flash-native-audio`) on Vertex AI |
+| Choosing which declared tool to call | Gemini function calling; the backend only executes tools declared for that session's flow |
+| Advice for Manager/Admin (triage, variance explanation, PO drafts, handover narrative) | Gemini (`gemini-3.5-flash`) on Vertex AI; advisory only, with rule-based fallback |
+| SKU / machine validation, argument validation | FactoryVoice backend and AIMS API |
+| Role and authorization checks | AIMS JWT middleware, re-checked against the database on every request; FactoryVoice rejects a session whose AIMS role does not match the requested flow |
+| Stock, variance, priority and PO quantities | Deterministic application code |
+| Writes | Authenticated AIMS REST APIs, signed per proposal, idempotent via `sourceRequestId` |
+| Final approval | Explicit human confirmation (new operator utterance after read-back, or on-screen button) |
+
+Gemini interprets and recommends; deterministic application logic validates and controls execution.
+
+**Gemini Enterprise:** this project is **not yet** integrated with Gemini Enterprise. A Gemini Enterprise app shell (`factoryvoice-operations`, global, Enterprise search tier, created via the Discovery Engine API on 13 Dec 2026) now exists in project `dark-form-515416-v4`, but it is **empty**: its data store has no content and **no custom agent is registered** (only Google's managed Deep Research agent is listed). The running application uses Gemini Live and Gemini models through Vertex AI only. A separate **read-only** Google ADK agent ([`enterprise_agent/`](FactoryVoice_BuildwithGemini_NeuralForge/enterprise_agent/README.md)) is built, unit-tested (14 offline tests), deployed to Vertex AI Agent Runtime (us-central1, reasoning engine `1690266855874232320`) and answered live questions on 13 Dec 2026 (e.g. "How many incidents are pending review?" returned 6 via `get_incident_summary`; a request to "approve every pending incident" was refused with no write). Registering it in the Gemini Enterprise app was attempted through the Discovery Engine API and **rejected: "an active Gemini Enterprise license is not available"** for the account. It is therefore **not registered** and the project is **not** a Gemini Enterprise integration. The only other Google Cloud AI code is an optional Vertex AI Search grounding client, which is not configured on the deployed service.
+
+### Problem statement: PS02, Voice-Driven Agentic Workflow Automation
+
+| PS02 item | FactoryVoice answer |
+|---|---|
+| **Target user and setting** | Warehouse operators (Viewer role) on the floor; managers review from the dashboard. Languages: English, Hindi, Bengali. |
+| **Operational friction** | Filling in multi-field AIMS forms (incident, return, cycle count) while on the floor, in a regional language, with duplicate checks and manager hand-offs done by hand. |
+| **Action execution path** | Speech → Gemini Live → declared tool calls (verify SKU/machine, check duplicates) → structured proposal → spoken read-back → new operator utterance or on-screen Confirm → signed, idempotent AIMS API write → spoken outcome → Manager review in AIMS → reporter confirms or reopens. |
+| **Commercial viability** | **Not quantified.** No time saved, cost per transaction or ROI has been measured, and there is no manual baseline. A calculator ([`benchmarks/roi.py`](FactoryVoice_BuildwithGemini_NeuralForge/benchmarks/roi.py)) and an empty timing log are provided; it has no default values and refuses to run without real timings and costs. See [FactoryVoice README](FactoryVoice_BuildwithGemini_NeuralForge/README.md#measuring-value). |
+
+| Required capability | Status in this repository | Evidence / caveat |
+|---|---|---|
+| Native audio-to-audio voice | Implemented: Gemini Live native-audio model on Vertex AI | Live behaviour is not covered by automated tests |
+| Interruptions and spoken corrections | Barge-in is surfaced in the timeline; a correction produces a new proposal and the old one cannot be confirmed | Correction logic tested (`test_spoken_correction_replaces…`). Barge-in quality depends on the live model and has not been measured |
+| Code-switched / vernacular speech | Operator picks English, Hindi or Bengali; all four voice prompts carry explicit Hinglish/Banglish rules; the confirmation classifier accepts native-script and romanised replies | 56-reply typed benchmark (24 Hinglish/Banglish, developer-written, so a regression guard rather than independent accuracy). No recorded Hinglish or Banglish audio has been evaluated |
+| Noise resilience | Garbled or unrelated speech is never treated as a "yes"; a synthetic factory-noise generator is in the demo UI | Safety property tested (0 false accepts). Recognition accuracy under noise is **not measured** |
+| Tool and API calling, multi-step orchestration | Implemented: lookup, duplicate check, propose, confirm, create; Manager flows add review and resolve | Unit-tested against a stand-in AIMS; see [`DEMO_EVIDENCE.md`](DEMO_EVIDENCE.md) |
+| Exception handling | Unknown SKU/machine, duplicates, invalid values, AIMS outage and tampered payloads are refused or reported as not saved | Tested |
+| Human-in-the-loop | Operator confirmation, supervisor approval states, human handoff request, Manager review | Handoff is recorded locally; this integration sends no supervisor notification |
+| Transaction safety, undo | Read-back and explicit confirmation are enforced in code. **Undo exists only in mock mode.** In AIMS mode the operator is told to contact a supervisor, and nothing is claimed as cancelled | By design: AIMS records are not deleted by voice |
+| Workflow visibility | Action timeline, tool-call log, approval and handoff markers, audit table | Visible in the FactoryVoice dashboard |
+| Visible latency | Latency badge plus rolling p50/p95 | Approximate (input transcript to first audio byte); **sub-second is not guaranteed** and no live sample is published |
+
+Not claimed: Gemini Enterprise usage, accuracy on real warehouse audio, or any efficiency gain.
+
 
 ---
 
@@ -344,6 +388,9 @@ Set-Location .\FactoryVoice_BuildwithGemini_NeuralForge
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
+# This file is FactoryVoice_BuildwithGemini_NeuralForge\requirements.txt (the one the Dockerfile uses).
+# From the repository root the equivalent is: python -m pip install -r .\FactoryVoice_BuildwithGemini_NeuralForge\requirements.txt
+# gemini-api\requirements.txt is a smaller runtime-only list without pytest.
 python -m pip install -r requirements.txt
 
 Copy-Item .\gemini-api\.env.example .\gemini-api\.env
@@ -449,7 +496,17 @@ For AIMS database settings and migrations, refer to the AIMS server documentatio
 
 FactoryVoice includes automated Python tests covering workflow and adapter behavior.
 
-The latest full test run reported **170 passing Python tests**. The AIMS server's AI suites (`ai.test.ts`, `aiInsights.test.ts`) add 36 tests plus database-gated integration tests.
+**Latest results (13 Dec 2026, working tree based on commit `283bca7` plus uncommitted changes; full detail in [`DEMO_EVIDENCE.md`](DEMO_EVIDENCE.md)):**
+
+| Suite | Result | Notes |
+|---|---|---|
+| FactoryVoice Python (`pytest`) | **254 passed** | 170 pre-existing at `283bca7` + 84 new in `tests/test_evidence.py` and `tests/test_enterprise_agent.py`. No network or Gemini credentials. |
+| AIMS server, vitest (all files) | **61 passed, 20 skipped** without a test database; with `factory_db_test` the same suite ran the 20 skipped tests, see next row | 13 Dec 2026, base `283bca7` plus uncommitted changes |
+| AIMS database-backed RBAC suite (`api.integration.test.ts`) | **27 passed (27)** against a separate Cloud SQL database `factory_db_test` | 13 Dec 2026. Includes Viewer/Manager/Admin RBAC, blind-count and idempotency tests. An earlier run hit the production database by mistake (see `DEMO_EVIDENCE.md`); the guard is now stricter and the 27-pass run used the verified test database |
+| `tsc --noEmit` (server and client) | Clean | |
+| Confirmation benchmark | 56/56 scripted replies correct, 0 false accepts | Typed transcripts, not recorded audio. |
+
+These are unit, component and database-backed API tests. No live end-to-end voice run (microphone and real Gemini Live audio) is included.
 
 ### New in this iteration (all advisory; Gemini never writes on its own)
 
@@ -498,9 +555,13 @@ Current limitations include:
 
 - Automated tests cover Python workflow and adapter behavior; live voice quality and recognition accuracy require separate evaluation.
 - Team-reported manual multilingual voice testing is not a repeatable benchmark with published per-language, noise or end-to-end latency results.
-- The project team reports that the AIMS browser, API, Cloud SQL and FactoryVoice services are deployed and working. Repeatable end-to-end test evidence is not included here.
+- No testing by people outside the development team has been done, and there is no manual-reporting baseline, so no time-saving or efficiency claim is made.
+- **Deployment status (13 Dec 2026):** redeployed with `--clear-base-image` (aims-api) and no change to env vars or secrets: `aims-api-00007-ruq`, `aims-web-00006-kij` and `factoryvoice-00007-num` are Ready and take 100% of traffic. Each was first deployed with `--no-traffic`, smoke-tested on a tagged URL and then promoted. After promotion `/api/health/ready` returned 200, protected routes returned 401 without a token, a Viewer received 403 on an Admin route, and the FactoryVoice page serves the "est. latency" label. This confirms the deployed code is current; it is **not** a logged-in voice end-to-end run.
+- When redeploying, use `--update-env-vars` rather than `--set-env-vars`. `--set-env-vars` replaces the whole explicitly managed set, which would drop required settings such as the AIMS server's `AI_PROJECT_ID`, `AI_LOCATION` and `AI_MODEL`, or FactoryVoice's `FACTORYVOICE_CONFIRMATION_SECRET`.
 - The mock CMMS uses synthetic data and is unauthenticated. It is intended only for local demonstrations.
-- Workflow session state is held in memory. After a dropped connection FactoryVoice restores only the operator's unconfirmed draft (read-back text, 30 minute TTL, no tokens stored); the model must re-verify the details and the operator must confirm again. Nothing is ever auto-confirmed.
+- **Draft recovery is best-effort, not durable.** Workflow state is held in memory per connection. The unconfirmed draft (read-back text only, 30 minute TTL, no tokens stored) is saved to a local SQLite file inside the container (`database/sessions.db`). Cloud Run instances have separate, ephemeral filesystems and may restart or scale independently, so a reconnect that lands on another instance, or after a restart, will not find the draft. Durable recovery would require a shared store. In every case the model must re-verify the details and the operator must confirm again; nothing is ever auto-confirmed.
+- There is no non-Gemini voice fallback: if Gemini Live is unavailable the voice session cannot run. Manager/Admin copilots fall back to rule-based output, and the on-screen Confirm/Reject buttons work without model speech.
+- Stale cycle-count protection is a recommendation guard (an AI "approve" is downgraded to "recount" when stock changed after submission); a Manager can still approve manually.
 - The included procedure playbook is sample material, not approved site policy.
 - Production deployment would require additional security, privacy, authorization, observability, operational and safety reviews.
 
@@ -529,6 +590,10 @@ For additional implementation and setup details, refer to the following guides:
 | [Root README](README.md) | Project overview, judge walkthrough, architecture and repository navigation |
 | [FactoryVoice README](FactoryVoice_BuildwithGemini_NeuralForge/README.md) | Voice workflow, architecture, API behavior, demo scenarios, tests and limitations |
 | [AIMS README](Automated_INV_Mgmt_System/fullstack-app/README.md) | Inventory management functionality, application setup, backend, frontend, database and testing |
+| [Demo evidence](DEMO_EVIDENCE.md) | Test results, what was and was not measured, defects found, deployment probe |
+| [Safety and failure tests](SAFETY_AND_FAILURE_TESTS.md) | Confirmation gate, noise, interruption, duplicates, privacy, authorization, failure handling |
+| [Architecture and Gemini integration](ARCHITECTURE_AND_GEMINI_INTEGRATION.md) | Which Google components are used, responsibility split, workflow, state and limits |
+| [Read-only agent (ADK)](FactoryVoice_BuildwithGemini_NeuralForge/enterprise_agent/README.md) | Built, unit-tested, deployed to Agent Runtime and queried live; Gemini Enterprise registration blocked by licence |
 
 ---
 

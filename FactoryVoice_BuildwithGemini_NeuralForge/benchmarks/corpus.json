@@ -34,6 +34,32 @@
     {"language": "Bengali", "condition": "noisy", "text": "হ্যাঁ হ্যাঁ কনফার্ম করো", "expected": "YES"},
     {"language": "Bengali", "condition": "noisy", "text": "thik ache kore dao", "expected": "YES"},
     {"language": "Bengali", "condition": "noisy", "text": "na na thamo", "expected": "NO"},
-    {"language": "Bengali", "condition": "ambiguous", "text": "মেশিনটা খুব শব্দ করছে", "expected": "UNCLEAR"}
+    {"language": "Bengali", "condition": "ambiguous", "text": "মেশিনটা খুব শব্দ করছে", "expected": "UNCLEAR"},
+
+    {"language": "Hinglish", "condition": "clean", "text": "haan confirm kar do", "expected": "YES"},
+    {"language": "Hinglish", "condition": "clean", "text": "yes bhai kar do", "expected": "YES"},
+    {"language": "Hinglish", "condition": "clean", "text": "ha ji theek hai go ahead", "expected": "YES"},
+    {"language": "Hinglish", "condition": "clean", "text": "accha theek hai proceed karo", "expected": "YES"},
+    {"language": "Hinglish", "condition": "clean", "text": "cancel kar do", "expected": "NO"},
+    {"language": "Hinglish", "condition": "clean", "text": "nahi nahi wrong hai, twelve nahi fourteen", "expected": "NO"},
+    {"language": "Hinglish", "condition": "noisy", "text": "ruko ruko, quantity galat hai", "expected": "NO"},
+    {"language": "Hinglish", "condition": "noisy", "text": "haan lekin ruko", "expected": "NO"},
+    {"language": "Hinglish", "condition": "noisy", "text": "yes but galat hai", "expected": "NO"},
+    {"language": "Hinglish", "condition": "ambiguous", "text": "machine ka belt bahut awaaz kar raha hai", "expected": "UNCLEAR"},
+    {"language": "Hinglish", "condition": "ambiguous", "text": "the order is right here on the rack", "expected": "UNCLEAR"},
+    {"language": "Hinglish", "condition": "ambiguous", "text": "ok so the belt stopped at noon", "expected": "UNCLEAR"},
+    {"language": "Hinglish", "condition": "clean", "text": "हाँ confirm कर दो", "expected": "YES"},
+    {"language": "Hinglish", "condition": "clean", "text": "नहीं wrong है", "expected": "NO"},
+
+    {"language": "Banglish", "condition": "clean", "text": "hya confirm koro", "expected": "YES"},
+    {"language": "Banglish", "condition": "clean", "text": "yes thik ache submit koro", "expected": "YES"},
+    {"language": "Banglish", "condition": "clean", "text": "ha ok kore dao", "expected": "YES"},
+    {"language": "Banglish", "condition": "clean", "text": "na cancel koro", "expected": "NO"},
+    {"language": "Banglish", "condition": "noisy", "text": "na na wrong hoyeche", "expected": "NO"},
+    {"language": "Banglish", "condition": "noisy", "text": "thamo wait koro", "expected": "NO"},
+    {"language": "Banglish", "condition": "noisy", "text": "thik ache kintu thamo", "expected": "NO"},
+    {"language": "Banglish", "condition": "ambiguous", "text": "machine ta khub sound korche", "expected": "UNCLEAR"},
+    {"language": "Banglish", "condition": "clean", "text": "হ্যাঁ confirm করো", "expected": "YES"},
+    {"language": "Banglish", "condition": "clean", "text": "না wait করো", "expected": "NO"}
   ]
 }
