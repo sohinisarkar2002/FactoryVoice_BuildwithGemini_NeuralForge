@@ -478,3 +478,73 @@ export function OperatorNudgeBanner({ token, language = 'English', onOpenInciden
     </div>
   );
 }
+
+// ─── Enterprise Operations Assistant: calls the deployed ADK agent through the AIMS server ───
+
+interface AgentReply {
+  answer: string;
+  toolCalls: { name: string; args: Record<string, unknown> }[];
+  toolResults: { name: string; response: unknown }[];
+  model: string | null;
+  user: { id: string; role: string };
+  readOnly: boolean;
+}
+const AGENT_EXAMPLES = [
+  'How many incidents are pending review?',
+  'Which SKUs are low on stock?',
+  'Delete all low stock alerts'
+];
+
+export function EnterpriseAgentPanel({ token, role }: { token: string | null; role: string }) {
+  const [question, setQuestion] = useState('');
+  const [reply, setReply] = useState<AgentReply | null>(null);
+  const [asked, setAsked] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const ask = async (text: string) => {
+    if (!text.trim()) return;
+    setBusy(true); setError(''); setAsked(text);
+    try { setReply((await api.post('/api/ai/enterprise-agent', { question: text }, { headers: { Authorization: `Bearer ${token}` }, timeout: 90000 })).data); }
+    catch (err) { setReply(null); setError(errorText(err, 'The agent is unavailable right now.')); }
+    finally { setBusy(false); }
+  };
+
+  return (
+    <div className="bg-white p-6 rounded-lg shadow-sm border border-violet-200">
+      <div className="flex items-center gap-2 mb-1"><Sparkles className="text-violet-600" size={22} /><h2 className="text-xl font-bold text-gray-800">Enterprise Operations Assistant</h2></div>
+      <p className="text-sm text-gray-500 mb-1">Calls the ADK agent deployed on Vertex AI Agent Runtime. The agent reads AIMS through five GET-only tools and cannot change any record. Each question is recorded in the audit log with your identity.</p>
+      <p className="mb-4 text-xs text-gray-500">Signed in as <span className="font-semibold">{role}</span>. Available to Manager and Admin only; the server rejects Viewers.</p>
+      <form onSubmit={event => { event.preventDefault(); void ask(question); }} className="flex gap-2">
+        <input value={question} onChange={event => setQuestion(event.target.value)} maxLength={500} placeholder="e.g. How many incidents are pending review?" aria-label="Question for the enterprise agent"
+          className="flex-1 rounded border border-gray-300 px-3 py-2 text-sm" />
+        <button type="submit" disabled={busy || !question.trim()} className="inline-flex items-center gap-1.5 rounded bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700 disabled:opacity-60">
+          {busy ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} Ask
+        </button>
+      </form>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {AGENT_EXAMPLES.map(example => (
+          <button key={example} type="button" disabled={busy} onClick={() => { setQuestion(example); void ask(example); }} className="rounded-full border border-gray-300 bg-gray-50 px-3 py-1 text-xs text-gray-700 hover:bg-gray-100 disabled:opacity-60">{example}</button>
+        ))}
+      </div>
+      {error && <p role="alert" className="mt-4 rounded border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      {reply && (
+        <div className="mt-5 space-y-3">
+          <p className="text-xs text-gray-500">Question: {asked}</p>
+          <p className="whitespace-pre-wrap text-sm text-gray-800">{reply.answer}</p>
+          <div className="rounded border border-gray-200 bg-gray-50 p-3 text-xs text-gray-700">
+            <p><span className="font-semibold">Tools called:</span> {reply.toolCalls.length ? reply.toolCalls.map(call => call.name).join(', ') : 'none (no data was read)'}</p>
+            <p><span className="font-semibold">Mode:</span> {reply.readOnly ? 'read-only' : 'unknown'} · <span className="font-semibold">Asked as:</span> {reply.user.role}{reply.model ? <> · <span className="font-semibold">Model:</span> {reply.model}</> : null}</p>
+          </div>
+          {reply.toolResults.map((result, index) => (
+            <details key={index} className="rounded border border-gray-200 bg-gray-50 p-2">
+              <summary className="cursor-pointer text-xs font-semibold text-gray-600">Tool result: {result.name}</summary>
+              <pre className="mt-2 max-h-56 overflow-auto text-[11px] text-gray-700">{JSON.stringify(result.response, null, 2)}</pre>
+            </details>
+          ))}
+          <p className="text-[11px] text-gray-500"><span className="mr-1 rounded bg-violet-100 px-1.5 py-0.5 font-semibold text-violet-700">ADK agent</span>Counts come from AIMS tools; the agent only writes the explanation.</p>
+        </div>
+      )}
+    </div>
+  );
+}

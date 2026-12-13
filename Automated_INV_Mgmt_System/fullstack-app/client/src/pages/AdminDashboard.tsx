@@ -16,7 +16,7 @@ import {
 import InventoryMetrics from '../components/InventoryMetrics';
 import NotificationBell from '../components/NotificationBell';
 import { useDashboardRealtime } from '../hooks/useDashboardRealtime';
-import { AskFactoryVoicePanel, DailyDigestCard, ForecastInsightBox, PoSuggestionsPanel, QuarantineFixBox, SupplierInsightsPanel } from '../components/AiAssist';
+import { AskFactoryVoicePanel, EnterpriseAgentPanel, DailyDigestCard, ForecastInsightBox, PoSuggestionsPanel, QuarantineFixBox, SupplierInsightsPanel } from '../components/AiAssist';
 
 interface Item {
   id: string;
@@ -129,7 +129,7 @@ interface PendingUser {
 export default function AdminDashboard() {
   const navigate = useNavigate();
 
-  const [activeTab, setActiveTab] = useState<'inventory' | 'orders' | 'quarantine' | 'audit' | 'suppliers' | 'users' | 'locations' | 'analytics' | 'ask'>('inventory');
+  const [activeTab, setActiveTab] = useState<'inventory' | 'orders' | 'quarantine' | 'audit' | 'suppliers' | 'users' | 'locations' | 'analytics' | 'ask' | 'agent'>('inventory');
 
   const [items, setItems] = useState<Item[]>([]);
   const [loading, setLoading] = useState(true);
@@ -755,6 +755,7 @@ export default function AdminDashboard() {
             { key: 'locations',  label: 'Warehouse Locations',         icon: <Building2 size={15} />, badge: locations.length, badgeClass: 'bg-slate-100 text-slate-600' },
             { key: 'analytics',  label: 'Analytics',                   icon: <TrendingUp size={15} /> },
             { key: 'ask',        label: 'Ask FactoryVoice',            icon: <Sparkles size={15} /> },
+            { key: 'agent',      label: 'Enterprise Assistant',        icon: <Sparkles size={15} /> },
           ].map(t => (
             <button key={t.key} onClick={() => setActiveTab(t.key as typeof activeTab)}
               className={`sidebar-item${activeTab === t.key ? ' active' : ''}`}>
@@ -1517,6 +1518,7 @@ export default function AdminDashboard() {
 
           {/* ===== TAB: ASK FACTORYVOICE ===== */}
           {activeTab === 'ask' && <AskFactoryVoicePanel token={token} />}
+          {activeTab === 'agent' && <EnterpriseAgentPanel token={token} role="ADMIN" />}
 
           {/* ===== TAB: ANALYTICS ===== */}
           {activeTab === 'analytics' && (

@@ -83,6 +83,19 @@ A separate Python package, `enterprise_agent/`, built with Google ADK. It expose
 
 It deliberately has no write tools: Enterprise chat cannot perform the spoken read-back-then-confirm gate that protects FactoryVoice's writes.
 
+## 6a. In-AIMS Enterprise Operations Assistant (proxy to the deployed ADK agent)
+
+Manager and Admin dashboards have an **Enterprise Assistant** tab. It is not a new chatbot: it calls the already-deployed read-only ADK agent (reasoning engine `1690266855874232320`) through `POST /api/ai/enterprise-agent` on the AIMS server.
+
+| Property | Implementation |
+|---|---|
+| Credential handling | The browser never receives a Google credential. The AIMS server calls Agent Runtime with its own service account (`aims-api-run`, `roles/aiplatform.user`). |
+| Role enforcement | Route allows Manager and Admin only; a Viewer receives 403 (covered by `api.integration.test.ts`). The agent reads AIMS as the `fv-agent` Manager service account through five GET-only tools. |
+| What the UI shows | The answer, tools called, each tool result (collapsible), the asking role, and the model reported by the agent. |
+| Refusals | Write requests (for example "Delete all low stock alerts") reach the agent, which has no write tool, so it answers read-only. |
+| Audit | Each call writes an `ENTERPRISE_AGENT_QUERY` audit row: user, role, question (first 200 chars), outcome and tool names. |
+| Error handling | If the agent is unconfigured the server returns 503; if it is unreachable it returns 502 with a generic message and writes an audit row with outcome `ERROR`. |
+| Not done | Model Armor is **not** configured. This panel is not Gemini Enterprise registration. |
 ## 7. Data and state
 
 | Item | Where it lives | Caveat |

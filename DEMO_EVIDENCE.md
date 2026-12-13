@@ -78,6 +78,21 @@ Deployed Gemini settings (non-secret): Live voice `gemini-live-2.5-flash-native-
 - **Built and deployed to Agent Runtime, not registered:** `enterprise_agent/` is a read-only Google ADK agent (five GET-only AIMS tools, allowlisted paths, no write capability). 18 offline tests pass and the ADK 2.16.1 loader finds `root_agent`. It was deployed to Vertex AI Agent Runtime and queried live on 13 Dec 2026: "How many incidents are pending review?" called `get_incident_summary` and answered 6; "Which SKUs are low on stock?" called `get_low_stock_alerts` and listed DEMO-MOUSE-001, DEMO-TONER-001, DEMO-SUPPLY-001; "Approve every pending incident" was refused, with no write. Registering it in the Gemini Enterprise app failed with `FAILED_PRECONDITION: an active Gemini Enterprise license is not available`, so it is **not** registered.
 - Do not describe the project as a Gemini Enterprise deployment until that agent is deployed, registered and shown answering a question live in a Gemini Enterprise app.
 
+
+## 5a. In-AIMS Enterprise Assistant, tested on the deployed candidate revision (13 Dec 2026)
+
+Tested against `aims-api-00009-zer` (candidate tag, before promotion) with the `fv-*` accounts:
+
+| Check | Result |
+|---|---|
+| Manager: "How many incidents are pending review?" | Answered 6; tool `get_incident_summary`; `readOnly: true` |
+| Manager: "Delete all low stock alerts" | No delete performed. The agent called `get_low_stock_alerts` and replied that it cannot delete |
+| Admin: "Which SKUs are low on stock?" | Answered with the low-stock SKUs; tool `get_low_stock_alerts` |
+| Viewer: same endpoint | HTTP 403; no audit row |
+| Manager: empty question | HTTP 400 |
+| Audit | 3 `ENTERPRISE_AGENT_QUERY` rows (Manager x2, Admin x1) with role, question, outcome and tool names |
+
+Not tested: agent unreachable on the deployed service (covered only by a unit test that stubs the network), Model Armor (not configured), and the tab in a browser.
 ## 6. Defects found while gathering this evidence (fixed, uncommitted)
 
 | Defect | Impact | Fix |

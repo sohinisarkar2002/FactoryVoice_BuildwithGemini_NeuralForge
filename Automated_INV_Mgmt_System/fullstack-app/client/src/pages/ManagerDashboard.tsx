@@ -7,7 +7,7 @@ import { History as HistoryIcon, ShieldAlert, CheckCircle2, Package, BarChart3, 
 import InventoryMetrics from '../components/InventoryMetrics';
 import NotificationBell from '../components/NotificationBell';
 import { useDashboardRealtime } from '../hooks/useDashboardRealtime';
-import { IncidentTriageBox, CycleCountAdviceBox, RmaAdviceBox, DailyDigestCard, ShiftHandoverPanel } from '../components/AiAssist';
+import { IncidentTriageBox, CycleCountAdviceBox, RmaAdviceBox, DailyDigestCard, ShiftHandoverPanel, EnterpriseAgentPanel } from '../components/AiAssist';
 
 interface Item {
   id: string;
@@ -106,7 +106,7 @@ export default function ManagerDashboard() {
   const factoryVoiceUrl = import.meta.env.VITE_FACTORYVOICE_URL || 'http://localhost:8000';
   const factoryVoiceOrigin = new URL(factoryVoiceUrl, window.location.origin).origin;
 
-  const [activeTab, setActiveTab] = useState<'approvals' | 'inventory' | 'movements' | 'audit'>('approvals');
+  const [activeTab, setActiveTab] = useState<'approvals' | 'inventory' | 'movements' | 'audit' | 'agent'>('approvals');
   const [isManagerVoiceOpen, setIsManagerVoiceOpen] = useState(false);
 
   const [items, setItems] = useState<Item[]>([]);
@@ -479,6 +479,7 @@ export default function ManagerDashboard() {
             { key: 'inventory', label: 'Stock Oversight', icon: <Package size={15} /> },
             { key: 'movements', label: 'Stock Movements', icon: <HistoryIcon size={15} />, badge: 0, badgeClass: '' },
             { key: 'audit', label: 'Incidents, RMAs & Cycle Counts', icon: <BarChart3 size={15} />, badge: rmas.filter(r => r.status === 'PENDING_INSPECTION').length + cycleCounts.filter(c => c.status === 'SUBMITTED').length + incidents.filter(i => i.status === 'PENDING_REVIEW').length, badgeClass: 'bg-amber-100 text-amber-800' },
+            { key: 'agent', label: 'Enterprise Assistant', icon: <Mic size={15} /> },
           ].map(t => (
             <button key={t.key} onClick={() => setActiveTab(t.key as typeof activeTab)}
               className={`sidebar-item${activeTab === t.key ? ' active' : ''}`}>
@@ -892,6 +893,8 @@ export default function ManagerDashboard() {
               )}
 
               {/* ===== TAB 4: INCIDENTS, RMAs & CYCLE COUNTS ===== */}
+              {activeTab === 'agent' && <EnterpriseAgentPanel token={token} role="MANAGER" />}
+
               {activeTab === 'audit' && (
                 <div className="space-y-8">
                   {/* RMA Panel */}

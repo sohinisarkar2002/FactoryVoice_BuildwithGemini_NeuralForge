@@ -16,6 +16,7 @@ import {
   validateCorrectedOrder
 } from '../services/aiAdvisor';
 import { askFactoryVoice } from '../services/aiAsk';
+import { isAgentConfigured, queryAgent } from '../services/enterpriseAgent';
 import {
   dailyDigest,
   forecastInsight,
@@ -173,5 +174,30 @@ export class AiController {
       });
       return res.json(answer);
     } catch (error) { return failure(res, error, 'answer the question'); }
+  }
+
+  /** Manager/Admin only. Proxies to the deployed read-only ADK agent and records who asked what. */
+  static async enterpriseAgent(req: AuthRequest, res: Response) {
+    const question = typeof req.body?.question === 'string' ? req.body.question.trim() : '';
+    if (!question || question.length > 500) {
+      return res.status(400).json({ message: 'Ask a question of 1 to 500 characters.' });
+    }
+    const role = req.user!.role;
+    try {
+      const user = await AppDataSource.getRepository(User).findOneBy({ id: req.user!.id });
+      if (!isAgentConfigured()) {
+        return res.status(503).json({ message: 'The enterprise agent is not configured on this server.' });
+      }
+      const result = await queryAgent(req.user!.id, question);
+      await recordAudit(AppDataSource.manager, 'ENTERPRISE_AGENT_QUERY', 'AI', req.user!.id, user, {
+        question: question.slice(0, 200),
+        role,
+        outcome: result.ok ? 'ANSWERED' : 'ERROR',
+        toolsCalled: result.ok ? result.value.toolCalls.map(call => call.name) : [],
+        ...(result.ok ? {} : { error: result.error.slice(0, 200) })
+      });
+      if (!result.ok) return res.status(502).json({ message: 'The enterprise agent is unavailable right now. Please try again.' });
+      return res.json({ ...result.value, user: { id: req.user!.id, role }, readOnly: true });
+    } catch (error) { return failure(res, error, 'query the enterprise agent'); }
   }
 }
