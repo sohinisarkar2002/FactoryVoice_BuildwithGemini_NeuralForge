@@ -169,6 +169,7 @@ export default function ManagerDashboard() {
   }
 
   const [incidents, setIncidents] = useState<ApiIncidentFull[]>([]);
+  const [showInactiveIncidents, setShowInactiveIncidents] = useState(false);
   const [machines, setMachines] = useState<MachineAsset[]>([]);
   const [machineForm, setMachineForm] = useState({ machineCode: '', machineName: '', location: '' });
   const [incidentResolveModal, setIncidentResolveModal] = useState<{ id: string; sku: string } | null>(null);
@@ -970,7 +971,8 @@ export default function ManagerDashboard() {
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-gray-200">
-                            {incidents.map(inc => (
+                            {(() => {
+                              const renderRow = (inc: ApiIncidentFull) => (
                               <tr key={inc.id} className="hover:bg-gray-50">
                                 <td className="px-4 py-3 font-mono text-xs font-semibold">
                                   {inc.incidentType === 'MACHINE' ? (
@@ -1037,7 +1039,24 @@ export default function ManagerDashboard() {
                                   ) : <span className="text-gray-400 text-xs italic">—</span>}
                                 </td>
                               </tr>
-                            ))}
+                              );
+                              const activeIncidents = incidents.filter(i => i.status !== 'RESOLVED');
+                              const inactiveIncidents = incidents.filter(i => i.status === 'RESOLVED');
+                              return (<>
+                                {activeIncidents.length > 0 && (
+                                  <tr className="bg-rose-50"><td colSpan={5} className="px-4 py-2 text-xs font-semibold uppercase text-rose-700">Active ({activeIncidents.length})</td></tr>
+                                )}
+                                {activeIncidents.map(renderRow)}
+                                {inactiveIncidents.length > 0 && (<>
+                                  <tr className="bg-gray-50"><td colSpan={5} className="px-4 py-2">
+                                    <button type="button" onClick={() => setShowInactiveIncidents(v => !v)} className="flex items-center gap-1 text-xs font-semibold text-gray-600 hover:text-gray-900">
+                                      {showInactiveIncidents ? <ChevronUp size={14} /> : <ChevronDown size={14} />} Inactive — resolved ({inactiveIncidents.length})
+                                    </button>
+                                  </td></tr>
+                                  {showInactiveIncidents && inactiveIncidents.map(renderRow)}
+                                </>)}
+                              </>);
+                            })()}
                           </tbody>
                         </table>
                       </div>

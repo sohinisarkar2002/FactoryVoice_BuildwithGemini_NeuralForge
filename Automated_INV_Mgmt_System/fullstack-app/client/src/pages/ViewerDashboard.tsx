@@ -166,6 +166,7 @@ const [incidentReportingMode, setIncidentReportingMode] =
   const [cycleCounts, setCycleCounts] = useState<CycleCount[]>([]);
   
   const [incidents, setIncidents] = useState<IncidentReport[]>([]);
+  const [showInactiveIncidents, setShowInactiveIncidents] = useState(false);
   const [resolutionReviewIncident, setResolutionReviewIncident] = useState<{ id: string; sku: string } | null>(null);
   const [resolutionFeedback, setResolutionFeedback] = useState('');
   const [isResolutionReviewSubmitting, setIsResolutionReviewSubmitting] = useState(false);
@@ -1064,7 +1065,8 @@ const [incidentReportingMode, setIncidentReportingMode] =
                         </td>
                       </tr>
                     ) : (
-                      incidents.map(inc => (
+                      (() => {
+                        const renderRow = (inc: IncidentReport) => (
                         <tr key={inc.id} className={`hover:bg-gray-50 ${
                           inc.canReviewResolution
                             ? 'bg-violet-50'
@@ -1149,7 +1151,24 @@ const [incidentReportingMode, setIncidentReportingMode] =
                             )}
                           </td>
                         </tr>
-                      ))
+                        );
+                        const activeIncidents = incidents.filter(i => i.status !== 'Resolved');
+                        const inactiveIncidents = incidents.filter(i => i.status === 'Resolved');
+                        return (<>
+                          {activeIncidents.length > 0 && (
+                            <tr className="bg-amber-50"><td colSpan={6} className="px-6 py-2 text-xs font-semibold uppercase text-amber-700">Active ({activeIncidents.length})</td></tr>
+                          )}
+                          {activeIncidents.map(renderRow)}
+                          {inactiveIncidents.length > 0 && (<>
+                            <tr className="bg-gray-50"><td colSpan={6} className="px-6 py-2">
+                              <button type="button" onClick={() => setShowInactiveIncidents(v => !v)} className="flex items-center gap-1 text-xs font-semibold text-gray-600 hover:text-gray-900">
+                                {showInactiveIncidents ? <ChevronUp size={14} /> : <ChevronDown size={14} />} Inactive — resolved ({inactiveIncidents.length})
+                              </button>
+                            </td></tr>
+                            {showInactiveIncidents && inactiveIncidents.map(renderRow)}
+                          </>)}
+                        </>);
+                      })()
                     )}
                   </tbody>
                 </table>
