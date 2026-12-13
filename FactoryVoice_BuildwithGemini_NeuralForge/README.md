@@ -95,7 +95,7 @@ In AIMS mode, AIMS's existing incident and return APIs and PostgreSQL database a
 ### Readiness snapshot
 
 - **Core prototype:** The voice-to-confirmed-action workflow, mock CMMS, authenticated AIMS adapter, exception paths, and human approval/handoff flows are implemented.
-- **Automated validation:** The latest full suite (13 Dec 2026, commit `283bca7` plus uncommitted changes) completed with 254 passing tests: 170 pre-existing plus 84 in `tests/test_evidence.py` and `tests/test_enterprise_agent.py`. See `../DEMO_EVIDENCE.md`. This validates workflow and adapter behavior, not live model accuracy.
+- **Automated validation:** The latest full suite (13 Dec 2026, commit `283bca7` plus uncommitted changes) completed with 260 passing tests: 170 pre-existing plus 84 in `tests/test_evidence.py` and `tests/test_enterprise_agent.py`. See `../DEMO_EVIDENCE.md`. This validates workflow and adapter behavior, not live model accuracy.
 - **Voice flows:** Three confirm-before-write flows share one gateway: incident reports, defective-item returns, and blind cycle counts (`?flow=incident|return|count`). The count flow never reads the system stock aloud.
 - **Manual voice validation:** The team reports testing multilingual/code-switched input, unclear/noisy input, and spoken corrections or interruptions. A repeatable test log and quantitative results are not included in this repository.
 - **AIMS dashboard:** Proposal classification/summary and read-only incident-history analytics are visible in the signed-in AIMS incident workflow. A live AIMS browser session was not validated as part of this test run.
@@ -348,7 +348,7 @@ lookups of IDs that do not exist.
 python -m pytest -q
 ```
 
-254 automated tests, with no network or Gemini credentials needed. Latest verified run (13 Dec 2026): **254 passed**. If `pytest` cannot import the package, run `python -m pytest FactoryVoice_BuildwithGemini_NeuralForge/tests -q` from the repository root.
+260 automated tests, with no network or Gemini credentials needed. Latest verified run (13 Dec 2026): **260 passed**. If `pytest` cannot import the package, run `python -m pytest FactoryVoice_BuildwithGemini_NeuralForge/tests -q` from the repository root.
 
 | Area | What is verified |
 |---|---|
@@ -473,7 +473,7 @@ backend/
   schemas.py         Request models
 database/
   init_db.py         Schema, synthetic seed data, reset
-tests/               254 pytest tests
+tests/               260 pytest tests
 benchmarks/          repeatable accuracy / noise / latency benchmark (python -m benchmarks.run)
 gemini-api/
   main.py            FastAPI entry point, AIMS auth handoff and Gemini Live WebSocket

@@ -140,6 +140,14 @@ describe.skipIf(!databaseTests)('AIMS database-backed RBAC tests', () => {
     expect(ask.status).toBe(403);
   });
 
+  it('blocks Viewer from the enterprise agent proxy and validates Manager input', async () => {
+    const viewer = await request(app).post('/api/ai/enterprise-agent').set('Authorization', `Bearer ${viewerToken}`).send({ question: 'How many incidents are pending?' });
+    expect(viewer.status).toBe(403);
+    const empty = await request(app).post('/api/ai/enterprise-agent').set('Authorization', `Bearer ${managerToken}`).send({ question: '' });
+    expect(empty.status).toBe(400);
+    const tooLong = await request(app).post('/api/ai/enterprise-agent').set('Authorization', `Bearer ${adminToken}`).send({ question: 'x'.repeat(501) });
+    expect(tooLong.status).toBe(400);
+  });
   it('validates Ask FactoryVoice input for Admin', async () => {
     const response = await request(app).post('/api/ai/ask').set('Authorization', `Bearer ${adminToken}`).send({ question: '' });
     expect(response.status).toBe(400);

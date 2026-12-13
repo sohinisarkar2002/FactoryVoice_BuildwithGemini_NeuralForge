@@ -7,7 +7,7 @@ import { History as HistoryIcon, ShieldAlert, CheckCircle2, Package, BarChart3, 
 import InventoryMetrics from '../components/InventoryMetrics';
 import NotificationBell from '../components/NotificationBell';
 import { useDashboardRealtime } from '../hooks/useDashboardRealtime';
-import { IncidentTriageBox, CycleCountAdviceBox, RmaAdviceBox, DailyDigestCard, ShiftHandoverPanel } from '../components/AiAssist';
+import { IncidentTriageBox, CycleCountAdviceBox, RmaAdviceBox, DailyDigestCard, ShiftHandoverPanel, EnterpriseAgentPanel } from '../components/AiAssist';
 
 interface Item {
   id: string;
@@ -106,7 +106,7 @@ export default function ManagerDashboard() {
   const factoryVoiceUrl = import.meta.env.VITE_FACTORYVOICE_URL || 'http://localhost:8000';
   const factoryVoiceOrigin = new URL(factoryVoiceUrl, window.location.origin).origin;
 
-  const [activeTab, setActiveTab] = useState<'approvals' | 'inventory' | 'movements' | 'audit'>('approvals');
+  const [activeTab, setActiveTab] = useState<'approvals' | 'inventory' | 'movements' | 'audit' | 'agent'>('approvals');
   const [isManagerVoiceOpen, setIsManagerVoiceOpen] = useState(false);
 
   const [items, setItems] = useState<Item[]>([]);
@@ -169,6 +169,7 @@ export default function ManagerDashboard() {
   }
 
   const [incidents, setIncidents] = useState<ApiIncidentFull[]>([]);
+  const [showInactiveIncidents, setShowInactiveIncidents] = useState(false);
   const [machines, setMachines] = useState<MachineAsset[]>([]);
   const [machineForm, setMachineForm] = useState({ machineCode: '', machineName: '', location: '' });
   const [incidentResolveModal, setIncidentResolveModal] = useState<{ id: string; sku: string } | null>(null);
@@ -478,6 +479,7 @@ export default function ManagerDashboard() {
             { key: 'inventory', label: 'Stock Oversight', icon: <Package size={15} /> },
             { key: 'movements', label: 'Stock Movements', icon: <HistoryIcon size={15} />, badge: 0, badgeClass: '' },
             { key: 'audit', label: 'Incidents, RMAs & Cycle Counts', icon: <BarChart3 size={15} />, badge: rmas.filter(r => r.status === 'PENDING_INSPECTION').length + cycleCounts.filter(c => c.status === 'SUBMITTED').length + incidents.filter(i => i.status === 'PENDING_REVIEW').length, badgeClass: 'bg-amber-100 text-amber-800' },
+            { key: 'agent', label: 'Enterprise Assistant', icon: <Mic size={15} /> },
           ].map(t => (
             <button key={t.key} onClick={() => setActiveTab(t.key as typeof activeTab)}
               className={`sidebar-item${activeTab === t.key ? ' active' : ''}`}>
@@ -891,6 +893,8 @@ export default function ManagerDashboard() {
               )}
 
               {/* ===== TAB 4: INCIDENTS, RMAs & CYCLE COUNTS ===== */}
+              {activeTab === 'agent' && <EnterpriseAgentPanel token={token} role="MANAGER" />}
+
               {activeTab === 'audit' && (
                 <div className="space-y-8">
                   {/* RMA Panel */}
@@ -970,7 +974,8 @@ export default function ManagerDashboard() {
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-gray-200">
-                            {incidents.map(inc => (
+                            {(() => {
+                              const renderRow = (inc: ApiIncidentFull) => (
                               <tr key={inc.id} className="hover:bg-gray-50">
                                 <td className="px-4 py-3 font-mono text-xs font-semibold">
                                   {inc.incidentType === 'MACHINE' ? (
@@ -1037,7 +1042,24 @@ export default function ManagerDashboard() {
                                   ) : <span className="text-gray-400 text-xs italic">—</span>}
                                 </td>
                               </tr>
-                            ))}
+                              );
+                              const activeIncidents = incidents.filter(i => i.status !== 'RESOLVED');
+                              const inactiveIncidents = incidents.filter(i => i.status === 'RESOLVED');
+                              return (<>
+                                {activeIncidents.length > 0 && (
+                                  <tr className="bg-rose-50"><td colSpan={5} className="px-4 py-2 text-xs font-semibold uppercase text-rose-700">Active ({activeIncidents.length})</td></tr>
+                                )}
+                                {activeIncidents.map(renderRow)}
+                                {inactiveIncidents.length > 0 && (<>
+                                  <tr className="bg-gray-50"><td colSpan={5} className="px-4 py-2">
+                                    <button type="button" onClick={() => setShowInactiveIncidents(v => !v)} className="flex items-center gap-1 text-xs font-semibold text-gray-600 hover:text-gray-900">
+                                      {showInactiveIncidents ? <ChevronUp size={14} /> : <ChevronDown size={14} />} Inactive — resolved ({inactiveIncidents.length})
+                                    </button>
+                                  </td></tr>
+                                  {showInactiveIncidents && inactiveIncidents.map(renderRow)}
+                                </>)}
+                              </>);
+                            })()}
                           </tbody>
                         </table>
                       </div>

@@ -28,3 +28,6 @@ aiRoutes.get('/purchase-orders/suggestions', authorizeRole(['ADMIN']), AiControl
 aiRoutes.post('/quarantine/:id/fix', authorizeRole(['ADMIN']), AiController.quarantineFix);
 aiRoutes.post('/quarantine/:id/apply', authorizeRole(['ADMIN']), AiController.applyQuarantineFix);
 aiRoutes.post('/ask', authorizeRole(['ADMIN']), AiController.ask);
+
+// Manager and Admin: proxy to the deployed read-only ADK agent (the agent's AIMS identity is a Manager service account).
+aiRoutes.post('/enterprise-agent', authorizeRole(['ADMIN', 'MANAGER']), AiController.enterpriseAgent);

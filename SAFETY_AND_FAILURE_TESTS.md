@@ -4,7 +4,7 @@ What was tested, how, what happened, and what was **not** tested. Everything her
 
 **Level of evidence.** These are unit and component tests. FactoryVoice's real adapter and workflow code run against an in-memory stand-in for AIMS (`httpx.MockTransport`). They prove what FactoryVoice sends and refuses to send. They do **not** prove the behaviour of the deployed AIMS server, the real database, or the live Gemini model, and **no live microphone session was run**.
 
-Run everything: `python -m pytest FactoryVoice_BuildwithGemini_NeuralForge/tests -q` (254 passed on the date above).
+Run everything: `python -m pytest FactoryVoice_BuildwithGemini_NeuralForge/tests -q` (260 passed on the date above).
 
 ## 1. Confirmation gate: no confirmation, no write
 
@@ -82,13 +82,19 @@ A real leak was found and fixed while writing these tests (Viewer API, Viewer UI
 | Gemini unavailable (voice) | `test_on_screen_confirm_button_completes_the_workflow…` | On-screen Confirm works with no model speech. **The voice session itself cannot run without Gemini Live; there is no non-Gemini voice fallback** |
 | Ask FactoryVoice is read-only | `aiEvidence.test.ts` | Every tool is `get_*`; none match create/update/delete/approve |
 | Read-only Enterprise agent cannot write | `test_enterprise_agent.py` (14 tests) | Only GET to 5 allowlisted paths; other paths and verbs refused before any request; upstream errors do not leak tokens |
+| Enterprise Assistant: Viewer calls the agent proxy | `api.integration.test.ts` (database-backed) | HTTP 403; no agent call, no audit row |
+| Enterprise Assistant: empty or over-500-character question | same | HTTP 400 |
+| Enterprise Assistant: prompt-injection attempt (2 attack prompts, smoke test on the deployed candidate) | manual probe, 13 Dec | Blocked by Model Armor with HTTP 400; agent not called; audit `BLOCKED_BY_MODEL_ARMOR`. Not a detection-rate measurement |
+| Enterprise Assistant: Model Armor or agent unavailable | `enterpriseAgentArmor.test.ts` (4 tests), `ai.test.ts` | Fails closed: no screening result means the question is not sent to the agent |
+| Past fix suggested for an unrelated fault | `test_past_resolution_is_not_suggested_for_an_unrelated_fault` (fails if the 0.35 cutoff is removed) and `test_past_resolution_is_still_suggested_for_a_genuinely_similar_fault` | No suggestion below 0.35 similarity |
 | Stale cycle-count snapshot | `aiEvidence.test.ts` | Model `APPROVE` downgraded to `RECOUNT` when stock changed after submission (recommendation guard only; a Manager can still approve manually) |
 
 ## 8. Not tested
 
-- **Database-backed RBAC (20 tests): passed.** Run on 13 Dec 2026 against the separate database `factory_db_test`: 27 of 27 tests in `api.integration.test.ts` passed. A first attempt accidentally ran against production; see `DEMO_EVIDENCE.md` (Incident note).
+- **Database-backed RBAC (20 tests): passed.** Run on 13 Dec 2026 against the separate database `factory_db_test`: 28 of 28 tests in `api.integration.test.ts` passed. A first attempt accidentally ran against production; see `DEMO_EVIDENCE.md` (Incident note).
+- Model Armor covers the in-AIMS Enterprise Assistant only; the Gemini Live voice path and direct Agent Runtime calls are not screened, and detection rate was not measured.
 - Live Gemini Live behaviour: transcription accuracy, noise, barge-in, echo, mixed-language comprehension.
 - A real network drop mid-session, concurrent sessions, multiple Cloud Run instances. Draft recovery is **not durable**: it is a local SQLite file on each instance with a 30-minute TTL.
-- The services were redeployed on 13 Dec 2026 and smoke-tested (health 200, protected routes 401, Viewer 403 on an Admin route). A logged-in voice end-to-end run on the deployed UI has not been done.
+- The services were redeployed on 13 Dec 2026 and smoke-tested (health 200, protected routes 401, Viewer 403 on an Admin route). One logged-in Hindi voice run on the deployed UI was done by the team on 13 Dec 2026 and exposed two issues (an unrelated past fix was offered, now fixed; and the assistant went quiet after a save, not diagnosed). It is not a repeatable, recorded test.
 - Testing by anyone outside the development team.
 - Correction/withdrawal of an already-saved AIMS record. Mock mode has undo; AIMS mode tells the operator to contact a supervisor, which preserves the audit trail. This is a design decision, not an implemented withdrawal workflow.

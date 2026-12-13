@@ -4,6 +4,7 @@ import { createApp } from '../app';
 import { cleanText, generateJson, isAiConfigured, pickEnum } from '../services/aiClient';
 import { rulesRepair, validateCorrectedOrder } from '../services/aiAdvisor';
 import { runTool } from '../services/aiAsk';
+import { isAgentConfigured, parseAgentStream, queryAgent } from '../services/enterpriseAgent';
 
 describe('AI routes require authentication and a role', () => {
   const app = createApp();
@@ -16,6 +17,7 @@ describe('AI routes require authentication and a role', () => {
     ['post', '/api/ai/quarantine/00000000-0000-0000-0000-000000000000/fix'],
     ['post', '/api/ai/quarantine/00000000-0000-0000-0000-000000000000/apply'],
     ['post', '/api/ai/ask'],
+    ['post', '/api/ai/enterprise-agent'],
     ['get', '/api/ai/handover'],
     ['get', '/api/ai/items/00000000-0000-0000-0000-000000000000/forecast-insight'],
     ['get', '/api/ai/my-nudges'],
@@ -97,5 +99,49 @@ describe('Ask FactoryVoice tool surface', () => {
   it('rejects unknown tools instead of executing anything', async () => {
     const result = await runTool('drop_table', { table: 'items' });
     expect(result).toHaveProperty('error');
+  });
+});
+
+describe('Enterprise agent proxy', () => {
+  const original = { ...process.env };
+  afterEach(() => { process.env = { ...original }; vi.restoreAllMocks(); });
+
+  it('extracts the answer, tool calls and tool results from the agent stream', () => {
+    const stream = [
+      JSON.stringify({ model_version: 'gemini-3.5-flash', content: { role: 'model', parts: [{ function_call: { name: 'get_incident_summary', args: {} } }] } }),
+      JSON.stringify({ content: { role: 'user', parts: [{ function_response: { name: 'get_incident_summary', response: { total: 11 } } }] } }),
+      'data: ' + JSON.stringify({ content: { role: 'model', parts: [{ text: 'Six incidents are pending.' }] } })
+    ].join('\n');
+    const parsed = parseAgentStream(stream);
+    expect(parsed.answer).toBe('Six incidents are pending.');
+    expect(parsed.toolCalls.map(call => call.name)).toEqual(['get_incident_summary']);
+    expect(parsed.toolResults[0].response).toEqual({ total: 11 });
+    expect(parsed.model).toBe('gemini-3.5-flash');
+  });
+
+  it('ignores malformed lines and tool output as answer text', () => {
+    const parsed = parseAgentStream('not json\n{broken\n' + JSON.stringify({ content: { role: 'user', parts: [{ text: 'echo' }] } }));
+    expect(parsed.answer).toBe('');
+  });
+
+  it('is unconfigured unless AGENT_ENGINE_RESOURCE is a reasoning-engine resource name', async () => {
+    delete process.env.AGENT_ENGINE_RESOURCE;
+    expect(isAgentConfigured()).toBe(false);
+    process.env.AGENT_ENGINE_RESOURCE = 'https://evil.example/agent';
+    expect(isAgentConfigured()).toBe(false);
+    process.env.AGENT_ENGINE_RESOURCE = 'projects/1/locations/us-central1/reasoningEngines/2';
+    expect(isAgentConfigured()).toBe(true);
+    delete process.env.AGENT_ENGINE_RESOURCE;
+    const result = await queryAgent('u', 'q');
+    expect(result.ok).toBe(false);
+  });
+
+  it('returns a failure instead of throwing when the agent is unreachable', async () => {
+    process.env.AGENT_ENGINE_RESOURCE = 'projects/1/locations/us-central1/reasoningEngines/2';
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('network down')));
+    // Token acquisition fails first in a test environment; either way the call must resolve to ok:false.
+    const result = await queryAgent('u', 'q');
+    expect(result.ok).toBe(false);
+    vi.unstubAllGlobals();
   });
 });

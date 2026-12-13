@@ -26,10 +26,11 @@ Every consequential action remains subject to the relevant human approval workfl
 | Stock, variance, priority and PO quantities | Deterministic application code |
 | Writes | Authenticated AIMS REST APIs, signed per proposal, idempotent via `sourceRequestId` |
 | Final approval | Explicit human confirmation (new operator utterance after read-back, or on-screen button) |
+| Prompt-injection / unsafe-content screening | Model Armor template `factoryvoice-agent` (us-central1), called by the AIMS server before a question reaches the ADK agent; fails closed. **Scope: the Enterprise Assistant panel only.** The Gemini Live voice path and direct Agent Runtime calls are not screened |
 
 Gemini interprets and recommends; deterministic application logic validates and controls execution.
 
-**Gemini Enterprise:** this project is **not yet** integrated with Gemini Enterprise. A Gemini Enterprise app shell (`factoryvoice-operations`, global, Enterprise search tier, created via the Discovery Engine API on 13 Dec 2026) now exists in project `dark-form-515416-v4`, but it is **empty**: its data store has no content and **no custom agent is registered** (only Google's managed Deep Research agent is listed). The running application uses Gemini Live and Gemini models through Vertex AI only. A separate **read-only** Google ADK agent ([`enterprise_agent/`](FactoryVoice_BuildwithGemini_NeuralForge/enterprise_agent/README.md)) is built, unit-tested (18 offline tests), deployed to Vertex AI Agent Runtime (us-central1, reasoning engine `1690266855874232320`) and answered live questions on 13 Dec 2026 (e.g. "How many incidents are pending review?" returned 6 via `get_incident_summary`; a request to "approve every pending incident" was refused with no write). Registering it in the Gemini Enterprise app was attempted through the Discovery Engine API and **rejected: "an active Gemini Enterprise license is not available"** for the account. It is therefore **not registered** and the project is **not** a Gemini Enterprise integration. The only other Google Cloud AI code is an optional Vertex AI Search grounding client, which is not configured on the deployed service.
+**Gemini Enterprise:** this project is **not yet** integrated with Gemini Enterprise. A Gemini Enterprise app shell (`factoryvoice-operations`, global, Enterprise search tier, created via the Discovery Engine API on 13 Dec 2026) now exists in project `dark-form-515416-v4`, but it is **empty**: its data store has no content and **no custom agent is registered** (only Google's managed Deep Research agent is listed). The running application uses Gemini Live and Gemini models through Vertex AI only. A separate **read-only** Google ADK agent ([`enterprise_agent/`](FactoryVoice_BuildwithGemini_NeuralForge/enterprise_agent/README.md)) is built, unit-tested (18 offline tests), deployed to Vertex AI Agent Runtime (us-central1, reasoning engine `1690266855874232320`) and answered live questions on 13 Dec 2026 (e.g. "How many incidents are pending review?" returned 6 via `get_incident_summary`; a request to "approve every pending incident" was refused with no write). Registering it in the Gemini Enterprise app was attempted through the Discovery Engine API and **rejected: "an active Gemini Enterprise license is not available"** for the account. It is therefore **not registered** and the project is **not** a Gemini Enterprise integration. As an alternative, the same deployed agent is exposed inside AIMS to Managers and Admins through the **Enterprise Assistant** tab (illustrative of how it could appear in an enterprise agent UI; it is not a Gemini Enterprise screen). The only other Google Cloud AI code is an optional Vertex AI Search grounding client, which is not configured on the deployed service.
 
 ### Problem statement: PS02, Voice-Driven Agentic Workflow Automation
 
@@ -177,6 +178,10 @@ Operators can say a SKU and the quantity they physically counted (Cycle Counts t
 | Confirmation | Read back the proposed action before submission |
 | Reliability safeguards | Idempotency, exception handling and audited workflow steps |
 
+### Incident lists: Active and Inactive
+
+The Manager and Viewer incident lists show **Active** incidents (pending review, in progress, escalated, awaiting reporter confirmation) first. **Resolved** incidents are collapsed under an "Inactive - resolved (N)" row that expands on click.
+
 ### D. Gemini copilots for Manager and Admin
 
 The same closed loop now continues after the operator speaks: the operator reports, the manager gets an AI triage brief, and the admin gets AI-drafted purchase orders.
@@ -189,6 +194,7 @@ The same closed loop now continues after the operator speaks: the operator repor
 | Admin | Purchase-order drafting | Purchase Orders tab | Drafts orders for items at stockout risk; quantities and cost are computed in code, the model only explains them |
 | Admin | EDI quarantine fixer | Quarantine row | Proposes a corrected order file; it is re-validated before an explicit Apply |
 | Admin | **Ask FactoryVoice** | Sidebar tab | Natural-language questions answered through 6 read-only tools (low stock, stockout risk, incident summary, order pipeline, returns, top movers) |
+| Manager, Admin | **Enterprise Assistant** | Sidebar tab | Sends the question to the deployed read-only ADK agent (Vertex AI Agent Runtime) and shows the answer, the tools it called and each tool result. Questions are screened by Model Armor and recorded in the audit log with the asker's role |
 
 Safety model, applied everywhere:
 
@@ -196,6 +202,8 @@ Safety model, applied everywhere:
 - Every feature has a deterministic rules fallback, so it still works with no model access or `AI_DISABLED=true`.
 - Model output is validated and clamped. Safety keywords cannot be downgraded. Money and stock numbers are computed in code.
 - "Ask FactoryVoice" has no write tools.
+
+`POST /enterprise-agent` (Admin and Manager) is the proxy to the deployed ADK agent: 1 to 500 characters, Viewers receive 403, the browser never receives a Google credential.
 
 Endpoints are under `/api/ai/*` (rate limited, 30 per minute): `GET /status`, `POST /incidents/:id/triage`, `POST /cycle-counts/:id/advice` and `POST /rma/:id/advice` (Admin and Manager), plus `GET /purchase-orders/suggestions`, `POST /quarantine/:id/fix`, `POST /quarantine/:id/apply` and `POST /ask` (Admin only). Added later: `GET /handover` (Admin and Manager), `GET /items/:id/forecast-insight` (Admin and Manager), `GET /suppliers/insights` (Admin only), `GET /my-nudges` (Viewer) and `GET /digest` (all roles).
 
@@ -500,9 +508,10 @@ FactoryVoice includes automated Python tests covering workflow and adapter behav
 
 | Suite | Result | Notes |
 |---|---|---|
-| FactoryVoice Python (`pytest`) | **258 passed** | 170 pre-existing at `283bca7` + 88 new in `tests/test_evidence.py` and `tests/test_enterprise_agent.py`. No network or Gemini credentials. |
+| FactoryVoice Python (`pytest`) | **260 passed** | 170 pre-existing at `283bca7` + 88 new in `tests/test_evidence.py` and `tests/test_enterprise_agent.py` + 2 past-resolution regression tests in `tests/test_aims_adapter.py` (13 Dec 2026). No network or Gemini credentials. |
 | AIMS server, vitest (all files) | **61 passed, 20 skipped** without a test database; with `factory_db_test` the same suite ran the 20 skipped tests, see next row | 13 Dec 2026, base `283bca7` plus uncommitted changes |
-| AIMS database-backed RBAC suite (`api.integration.test.ts`) | **27 passed (27)** against a separate Cloud SQL database `factory_db_test` | 13 Dec 2026. Includes Viewer/Manager/Admin RBAC, blind-count and idempotency tests. An earlier run hit the production database by mistake (see `DEMO_EVIDENCE.md`); the guard is now stricter and the 27-pass run used the verified test database |
+| AIMS server, vitest, all 7 files, with `factory_db_test` | **91 passed (91)** | 13 Dec 2026, after adding the enterprise-agent proxy and Model Armor screening (4 parser/config tests, 1 route-auth test, 1 RBAC/validation test, 4 Model Armor tests). Supersedes the 61 passed / 20 skipped row above |
+| AIMS database-backed RBAC suite (`api.integration.test.ts`) | **28 passed (28)** against a separate Cloud SQL database `factory_db_test` | 13 Dec 2026. Includes Viewer/Manager/Admin RBAC, blind-count and idempotency tests. An earlier run hit the production database by mistake (see `DEMO_EVIDENCE.md`); the guard is now stricter and the 27-pass run used the verified test database |
 | `tsc --noEmit` (server and client) | Clean | |
 | Confirmation benchmark | 56/56 scripted replies correct, 0 false accepts | Typed transcripts, not recorded audio. |
 
@@ -556,7 +565,9 @@ Current limitations include:
 - Automated tests cover Python workflow and adapter behavior; live voice quality and recognition accuracy require separate evaluation.
 - Team-reported manual multilingual voice testing is not a repeatable benchmark with published per-language, noise or end-to-end latency results.
 - No testing by people outside the development team has been done, and there is no manual-reporting baseline, so no time-saving or efficiency claim is made.
-- **Deployment status (13 Dec 2026):** redeployed with `--clear-base-image` (aims-api) and no change to env vars or secrets: `aims-api-00007-ruq`, `aims-web-00006-kij` and `factoryvoice-00007-num` are Ready and take 100% of traffic. Each was first deployed with `--no-traffic`, smoke-tested on a tagged URL and then promoted. After promotion `/api/health/ready` returned 200, protected routes returned 401 without a token, a Viewer received 403 on an Admin route, and the FactoryVoice page serves the "est. latency" label. This confirms the deployed code is current; it is **not** a logged-in voice end-to-end run.
+- **Deployment status (13 Dec 2026, end of day):** all three services are Ready and take 100% of traffic: `aims-api-00011-yel`, `aims-web-00012-son` and `factoryvoice-00009-ven` (Cloud Run, asia-south1). Each was deployed with `--no-traffic`, smoke-tested on a tagged URL and then promoted, and env vars and secrets were preserved with `--update-env-vars` (added: `AGENT_ENGINE_RESOURCE`, `MODEL_ARMOR_TEMPLATE`). After promotion the three public URLs returned 200 (`/api/health`, `/`, `/config`). The Enterprise Assistant endpoint was exercised on the candidate revision with Manager, Admin and Viewer logins (see `DEMO_EVIDENCE.md` §5a). This is **not** a logged-in microphone end-to-end run: that has been done once by the team on 13 Dec 2026 (see the known issue below) but is not yet recorded as a repeatable test.
+- **Known issue, not fixed:** in one live Hindi session the assistant stopped responding after an incident was saved and only reacted again when the operator said "hello". The save itself succeeded (HTTP 201 in the Cloud Run log) and the browser socket disconnected about 2 minutes later, but the cause was not identified and it has not been reproduced. See `DEMO_EVIDENCE.md` §5b.
+- **Defect found and fixed in live testing (13 Dec 2026):** an unrelated past fix (a conveyor-belt incident, similarity 0.01) was offered as "the same problem" for a new abnormal-noise report. Past resolutions are now suggested only above a 0.35 similarity cutoff; two regression tests cover it. Not yet re-tested by voice.
 - When redeploying, use `--update-env-vars` rather than `--set-env-vars`. `--set-env-vars` replaces the whole explicitly managed set, which would drop required settings such as the AIMS server's `AI_PROJECT_ID`, `AI_LOCATION` and `AI_MODEL`, or FactoryVoice's `FACTORYVOICE_CONFIRMATION_SECRET`.
 - The mock CMMS uses synthetic data and is unauthenticated. It is intended only for local demonstrations.
 - **Draft recovery is best-effort, not durable.** Workflow state is held in memory per connection. The unconfirmed draft (read-back text only, 30 minute TTL, no tokens stored) is saved to a local SQLite file inside the container (`database/sessions.db`). Cloud Run instances have separate, ephemeral filesystems and may restart or scale independently, so a reconnect that lands on another instance, or after a restart, will not find the draft. Durable recovery would require a shared store. In every case the model must re-verify the details and the operator must confirm again; nothing is ever auto-confirmed.
@@ -593,6 +604,7 @@ For additional implementation and setup details, refer to the following guides:
 | [Demo evidence](DEMO_EVIDENCE.md) | Test results, what was and was not measured, defects found, deployment probe |
 | [Safety and failure tests](SAFETY_AND_FAILURE_TESTS.md) | Confirmation gate, noise, interruption, duplicates, privacy, authorization, failure handling |
 | [Architecture and Gemini integration](ARCHITECTURE_AND_GEMINI_INTEGRATION.md) | Which Google components are used, responsibility split, workflow, state and limits |
+| [In-AIMS Enterprise Assistant](ARCHITECTURE_AND_GEMINI_INTEGRATION.md) | Manager/Admin tab that calls the deployed ADK agent through `POST /api/ai/enterprise-agent`; role-gated, audited (`ENTERPRISE_AGENT_QUERY`), read-only; each question is screened by Model Armor first (this panel only, not the voice path). See architecture section 6a |
 | [Read-only agent (ADK)](FactoryVoice_BuildwithGemini_NeuralForge/enterprise_agent/README.md) | Built, unit-tested, deployed to Agent Runtime and queried live; Gemini Enterprise registration blocked by licence |
 
 ---
