@@ -12,7 +12,9 @@ A second way to reach AIMS data, separate from the voice app. It does **not** re
 | Deployed to Agent Runtime | **Done** (13 Dec 2026): `projects/12448336060/locations/us-central1/reasoningEngines/1690266855874232320`, display name "FactoryVoice Read-Only Agent". Live queries answered through the AIMS read tools; a write request was refused |
 | Registered in a Gemini Enterprise app | **Blocked.** The Discovery Engine API returned `FAILED_PRECONDITION: an active Gemini Enterprise license is not available`. An empty app `factoryvoice-operations` exists; no custom agent is registered in it |
 
-Do not describe the project as a Gemini Enterprise integration until the last two rows are done and shown live.
+| Shown inside AIMS | **Done** (13 Dec 2026): Manager and Admin dashboards have an **Enterprise Assistant** tab that sends questions to this deployed agent through the AIMS server (`POST /api/ai/enterprise-agent`). It shows the answer, tools called and tool results, is role-gated and audited, and screens each question with Model Armor first. This is not a Gemini Enterprise screen |
+
+Do not describe the project as a Gemini Enterprise integration until the registration row is done and shown live.
 
 ## Why read-only
 

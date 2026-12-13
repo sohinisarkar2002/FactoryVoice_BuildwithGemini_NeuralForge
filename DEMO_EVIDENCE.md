@@ -66,7 +66,7 @@ The database-backed run covers the Viewer/Manager/Admin matrix, so the role-rest
 | `POST /api/cycle-counts` and `PATCH …/review` without a token | 401 |
 | Unknown path `/api/nonexistent` | 404 |
 
-**Revisions (13 Dec 2026, after redeploy):** `aims-api-00007-ruq`, `aims-web-00006-kij`, `factoryvoice-00007-num`, each 100% of traffic. The earlier revisions (`00006-sfg`, `00005-w7s`, `00006-csq`, 12 Dec) predated commit `f0206fd`; the new ones were built from the working tree that includes every change in A6. A logged-in microphone run on the deployed UI has still not been done.
+**Revisions (13 Dec 2026, after redeploy):** `aims-api-00007-ruq`, `aims-web-00006-kij`, `factoryvoice-00007-num` (the morning probe; superseded later the same day by `aims-api-00011-yel`, `aims-web-00012-son`, `factoryvoice-00009-ven`), each 100% of traffic. The earlier revisions (`00006-sfg`, `00005-w7s`, `00006-csq`, 12 Dec) predated commit `f0206fd`; the new ones were built from the working tree that includes every change in A6. A logged-in microphone run on the deployed UI has still not been done.
 
 Deployed Gemini settings (non-secret): Live voice `gemini-live-2.5-flash-native-audio` in `us-central1` via Vertex AI; AIMS copilots `gemini-3.5-flash`, location `global`. No `max-instances` is set, so Cloud Run may run several FactoryVoice instances.
 
