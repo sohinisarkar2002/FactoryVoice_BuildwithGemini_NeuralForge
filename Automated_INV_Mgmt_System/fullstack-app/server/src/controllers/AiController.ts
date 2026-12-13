@@ -16,7 +16,7 @@ import {
   validateCorrectedOrder
 } from '../services/aiAdvisor';
 import { askFactoryVoice } from '../services/aiAsk';
-import { isAgentConfigured, queryAgent } from '../services/enterpriseAgent';
+import { isAgentConfigured, queryAgent, screenPrompt } from '../services/enterpriseAgent';
 import {
   dailyDigest,
   forecastInsight,
@@ -188,16 +188,26 @@ export class AiController {
       if (!isAgentConfigured()) {
         return res.status(503).json({ message: 'The enterprise agent is not configured on this server.' });
       }
+      const screen = await screenPrompt(question);
+      if (screen.status === 'blocked' || screen.status === 'error') {
+        await recordAudit(AppDataSource.manager, 'ENTERPRISE_AGENT_QUERY', 'AI', req.user!.id, user, {
+          question: question.slice(0, 200), role, outcome: screen.status === 'blocked' ? 'BLOCKED_BY_MODEL_ARMOR' : 'SCREENING_ERROR', toolsCalled: []
+        });
+        return screen.status === 'blocked'
+          ? res.status(400).json({ message: 'This request was blocked by the safety filter and was not sent to the agent. Rephrase it as an operational question.' })
+          : res.status(502).json({ message: 'The safety check is unavailable, so the question was not sent to the agent. Please try again.' });
+      }
       const result = await queryAgent(req.user!.id, question);
       await recordAudit(AppDataSource.manager, 'ENTERPRISE_AGENT_QUERY', 'AI', req.user!.id, user, {
         question: question.slice(0, 200),
         role,
+        screened: screen.status === 'allowed',
         outcome: result.ok ? 'ANSWERED' : 'ERROR',
         toolsCalled: result.ok ? result.value.toolCalls.map(call => call.name) : [],
         ...(result.ok ? {} : { error: result.error.slice(0, 200) })
       });
       if (!result.ok) return res.status(502).json({ message: 'The enterprise agent is unavailable right now. Please try again.' });
-      return res.json({ ...result.value, user: { id: req.user!.id, role }, readOnly: true });
+      return res.json({ ...result.value, user: { id: req.user!.id, role }, readOnly: true, screened: screen.status === 'allowed' });
     } catch (error) { return failure(res, error, 'query the enterprise agent'); }
   }
 }

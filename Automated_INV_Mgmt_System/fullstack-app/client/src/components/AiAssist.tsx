@@ -488,6 +488,7 @@ interface AgentReply {
   model: string | null;
   user: { id: string; role: string };
   readOnly: boolean;
+  screened?: boolean;
 }
 const AGENT_EXAMPLES = [
   'How many incidents are pending review?',
@@ -534,7 +535,7 @@ export function EnterpriseAgentPanel({ token, role }: { token: string | null; ro
           <p className="whitespace-pre-wrap text-sm text-gray-800">{reply.answer}</p>
           <div className="rounded border border-gray-200 bg-gray-50 p-3 text-xs text-gray-700">
             <p><span className="font-semibold">Tools called:</span> {reply.toolCalls.length ? reply.toolCalls.map(call => call.name).join(', ') : 'none (no data was read)'}</p>
-            <p><span className="font-semibold">Mode:</span> {reply.readOnly ? 'read-only' : 'unknown'} · <span className="font-semibold">Asked as:</span> {reply.user.role}{reply.model ? <> · <span className="font-semibold">Model:</span> {reply.model}</> : null}</p>
+            <p><span className="font-semibold">Mode:</span> {reply.readOnly ? 'read-only' : 'unknown'} · <span className="font-semibold">Asked as:</span> {reply.user.role} · <span className="font-semibold">Model Armor:</span> {reply.screened ? 'prompt screened' : 'not screened'}{reply.model ? <> · <span className="font-semibold">Model:</span> {reply.model}</> : null}</p>
           </div>
           {reply.toolResults.map((result, index) => (
             <details key={index} className="rounded border border-gray-200 bg-gray-50 p-2">

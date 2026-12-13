@@ -69,3 +69,41 @@ export async function queryAgent(userId: string, message: string): Promise<Agent
     return { ok: false, error: error instanceof Error ? error.message : 'The agent could not be reached.' };
   }
 }
+
+/**
+ * Model Armor screening of the user's prompt (prompt-injection / jailbreak, harmful content, malicious URLs, sensitive data).
+ * Configured with MODEL_ARMOR_TEMPLATE=projects/<p>/locations/<l>/templates/<id>. Registering an ADK agent in
+ * Gemini Enterprise would NOT apply Model Armor automatically, so this application calls it itself.
+ * Fails closed: if screening is configured but cannot be completed, the question is not sent to the agent.
+ */
+export type ScreenResult = { status: 'skipped' } | { status: 'allowed' } | { status: 'blocked' } | { status: 'error'; error: string };
+
+export function modelArmorTemplate() {
+  return (process.env.MODEL_ARMOR_TEMPLATE || '').trim();
+}
+
+export async function screenPrompt(text: string): Promise<ScreenResult> {
+  const template = modelArmorTemplate();
+  if (!template) return { status: 'skipped' };
+  const match = /^projects\/[^/]+\/locations\/([^/]+)\/templates\/[^/]+$/.exec(template);
+  if (!match) return { status: 'error', error: 'MODEL_ARMOR_TEMPLATE is malformed.' };
+  try {
+    authClient ??= new GoogleAuth({ scopes: ['https://www.googleapis.com/auth/cloud-platform'] });
+    const token = (await (await authClient.getClient()).getAccessToken()).token;
+    if (!token) return { status: 'error', error: 'No Google Cloud access token available.' };
+    const response = await fetch(`https://modelarmor.${match[1]}.rep.googleapis.com/v1/${template}:sanitizeUserPrompt`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userPromptData: { text } }),
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!response.ok) return { status: 'error', error: `Model Armor returned HTTP ${response.status}.` };
+    const body: any = await response.json();
+    const state = body?.sanitizationResult?.filterMatchState;
+    if (state === 'MATCH_FOUND') return { status: 'blocked' };
+    if (state === 'NO_MATCH_FOUND') return { status: 'allowed' };
+    return { status: 'error', error: 'Model Armor returned an unexpected result.' };
+  } catch (error) {
+    return { status: 'error', error: error instanceof Error ? error.message : 'Model Armor could not be reached.' };
+  }
+}

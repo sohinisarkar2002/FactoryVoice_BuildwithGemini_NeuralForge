@@ -95,7 +95,8 @@ Manager and Admin dashboards have an **Enterprise Assistant** tab. It is not a n
 | Refusals | Write requests (for example "Delete all low stock alerts") reach the agent, which has no write tool, so it answers read-only. |
 | Audit | Each call writes an `ENTERPRISE_AGENT_QUERY` audit row: user, role, question (first 200 chars), outcome and tool names. |
 | Error handling | If the agent is unconfigured the server returns 503; if it is unreachable it returns 502 with a generic message and writes an audit row with outcome `ERROR`. |
-| Not done | Model Armor is **not** configured. This panel is not Gemini Enterprise registration. |
+| Model Armor | Every question is screened with Model Armor (template `factoryvoice-agent`, us-central1: prompt-injection/jailbreak, harmful content, malicious URLs, sensitive data) **before** it reaches the agent. A match returns HTTP 400 and the agent is never called. If screening is configured but fails, the request fails closed (HTTP 502). Each outcome is audited (`BLOCKED_BY_MODEL_ARMOR`, `SCREENING_ERROR`, `screened: true`). Scope: this covers the in-AIMS panel only. The FactoryVoice Gemini Live voice path and a direct call to the Agent Runtime endpoint are **not** screened by it. |
+| Not done | This panel is not Gemini Enterprise registration. |
 ## 7. Data and state
 
 | Item | Where it lives | Caveat |
