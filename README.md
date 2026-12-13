@@ -500,7 +500,7 @@ FactoryVoice includes automated Python tests covering workflow and adapter behav
 
 | Suite | Result | Notes |
 |---|---|---|
-| FactoryVoice Python (`pytest`) | **258 passed** | 170 pre-existing at `283bca7` + 88 new in `tests/test_evidence.py` and `tests/test_enterprise_agent.py`. No network or Gemini credentials. |
+| FactoryVoice Python (`pytest`) | **260 passed** | 170 pre-existing at `283bca7` + 88 new in `tests/test_evidence.py` and `tests/test_enterprise_agent.py` + 2 past-resolution regression tests in `tests/test_aims_adapter.py` (13 Dec 2026). No network or Gemini credentials. |
 | AIMS server, vitest (all files) | **61 passed, 20 skipped** without a test database; with `factory_db_test` the same suite ran the 20 skipped tests, see next row | 13 Dec 2026, base `283bca7` plus uncommitted changes |
 | AIMS server, vitest, all 7 files, with `factory_db_test` | **91 passed (91)** | 13 Dec 2026, after adding the enterprise-agent proxy and Model Armor screening (4 parser/config tests, 1 route-auth test, 1 RBAC/validation test, 4 Model Armor tests). Supersedes the 61 passed / 20 skipped row above |
 | AIMS database-backed RBAC suite (`api.integration.test.ts`) | **28 passed (28)** against a separate Cloud SQL database `factory_db_test` | 13 Dec 2026. Includes Viewer/Manager/Admin RBAC, blind-count and idempotency tests. An earlier run hit the production database by mistake (see `DEMO_EVIDENCE.md`); the guard is now stricter and the 27-pass run used the verified test database |

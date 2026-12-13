@@ -470,3 +470,55 @@ def test_viewer_history_queries_return_only_scoped_status_fields(adapter):
     assert returns["return_requests"][0]["id"] == "own-return"
     assert "private return details" not in repr(returns)
     assert "private reporter" not in repr(returns)
+
+def _history_adapter(history):
+    def handle(request):
+        if request.url.path == "/api/auth/me":
+            return httpx.Response(200, json={"role": "VIEWER"})
+        if request.url.path == "/api/orders/machines/M104":
+            return httpx.Response(200, json={
+                "status": "VERIFIED",
+                "machine": {"id": "machine-104", "machine_id": "M104", "machine_name": "CNC Machine", "location": "Aisle 1"},
+            })
+        if request.url.path == "/api/orders/incidents/open":
+            return httpx.Response(200, json=[])
+        if request.url.path == "/api/orders/incidents" and request.method == "GET":
+            return httpx.Response(200, json=history)
+        return httpx.Response(404, json={"message": "Not found"})
+
+    return AimsAdapter(
+        base_url="http://aims.test",
+        token="viewer-jwt",
+        confirmation_secret="test-confirmation-secret",
+        client=httpx.Client(base_url="http://aims.test", transport=httpx.MockTransport(handle)),
+    )
+
+
+def _resolved_m104(message, note):
+    return {
+        "id": "old-1", "incidentType": "MACHINE", "status": "RESOLVED",
+        "machine": {"id": "machine-104", "machineCode": "M-104"},
+        "message": message, "resolutionNote": note,
+        "updatedAt": "2026-12-06T18:00:00Z", "createdAt": "2026-12-06T17:00:00Z",
+    }
+
+
+def test_past_resolution_is_not_suggested_for_an_unrelated_fault():
+    # Reported in Dec 2026: a new "abnormal noise" report on M-104 was described as the same
+    # problem as an old conveyor-belt incident. An unrelated fix must not be offered.
+    adapter = _history_adapter([_resolved_m104(
+        "Machine M-104 is not working and has been stopped for a long time. There appears to be a problem with the conveyor belt.",
+        "issue is resolved, pls check and confirm",
+    )])
+    adapter.lookup_machine("M104")
+    result = adapter.find_open_incidents("MACHINE", "M104", ["OTHER"], "Machine making abnormal noise while running")
+    assert result["past_resolutions"] == []
+
+
+def test_past_resolution_is_still_suggested_for_a_genuinely_similar_fault():
+    adapter = _history_adapter([_resolved_m104(
+        "Machine making a grinding noise while running", "Re-greased the spindle bearing",
+    )])
+    adapter.lookup_machine("M104")
+    result = adapter.find_open_incidents("MACHINE", "M104", ["OTHER"], "Machine making abnormal noise while running")
+    assert [row["resolution_note"] for row in result["past_resolutions"]] == ["Re-greased the spindle bearing"]

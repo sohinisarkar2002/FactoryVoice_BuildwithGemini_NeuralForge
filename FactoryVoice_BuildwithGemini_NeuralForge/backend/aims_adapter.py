@@ -25,6 +25,9 @@ from backend.cmms_adapter import CmmsAdapter
 
 logger = logging.getLogger(__name__)
 
+# Same cutoff the duplicate check uses; below it a resolved incident is not 'similar'.
+PAST_RESOLUTION_MIN_SIMILARITY = 0.35
+
 
 def _incident_summary(payload: dict[str, Any]) -> str:
     categories = payload.get("categories") or ["OTHER"]
@@ -615,6 +618,8 @@ class AimsAdapter(CmmsAdapter):
 
                             if match_target:
                                 sim = SemanticVectorSearch.compute_similarity(symptoms, str(inc.get("message") or ""))
+                                if sim < PAST_RESOLUTION_MIN_SIMILARITY:
+                                    continue  # a fix for an unrelated fault is not a suggestion
                                 past_resolutions.append({
                                     "incident_id": inc.get("id"),
                                     "description": inc.get("message"),

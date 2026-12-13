@@ -1053,9 +1053,10 @@ class AimsWorkflowSession(WorkflowSession):
                 )
             elif past_res:
                 top_fix = past_res[0].get("resolution_note")
+                top_desc = past_res[0].get("description")
                 top_date = str(past_res[0].get("resolved_at") or "")[:10]
                 result["instruction"] = (
-                    f"A previous similar incident on this target was resolved (Date: {top_date}) with fix: \"{top_fix}\". "
+                    f"A previous similar incident on this target (\"{top_desc}\") was resolved (Date: {top_date}) with fix: \"{top_fix}\". State only these recorded details; do not add symptoms or causes. "
                     f"Inform the operator of this previous solution and ask if it resolves the issue. If they are satisfied, "
                     f"do not create a new incident. If they say no or request a new report, proceed with propose_incident."
                 )
